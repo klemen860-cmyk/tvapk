@@ -605,7 +605,7 @@ class MainActivity : Activity() {
             val seasons = found.groupBy { it.name.substringAfterLast(" S").substringBefore("E") }
             val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
             AlertDialog.Builder(this).setTitle(show.name)
-                .setItems(names) { _, i -> eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
+                .setItems(names) { _, i -> this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
         }
     }
 
