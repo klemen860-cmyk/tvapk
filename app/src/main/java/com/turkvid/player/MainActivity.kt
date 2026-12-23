@@ -171,7 +171,34 @@ class MainActivity : Activity() {
             player.play()
         } else {
             val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            toast("Oynatılamadı: " + (if (http != null) "HTTP $http" else error.errorCodeName))
+            diagnose(item.mediaId, if (http != null) "HTTP $http" else error.errorCodeName)
+        }
+    }
+
+    // Sunucunun gerçekte ne gönderdiğini göster (kullanıcı adı ve şifre gizlenir).
+    private fun diagnose(url: String, error: String) {
+        val sent = headers
+        thread {
+            var info = runCatching {
+                val c = URL(url).openConnection() as HttpURLConnection
+                sent.forEach { c.setRequestProperty(it.key, it.value) }
+                c.connectTimeout = 15000
+                c.readTimeout = 15000
+                val code = c.responseCode
+                val buf = ByteArray(200)
+                val stream = if (code < 400) c.inputStream else c.errorStream
+                val n = stream?.use { it.read(buf) } ?: 0
+                "HTTP $code\nTür: ${c.contentType}\nSon adres: ${c.url}\n\nİlk veri:\n" +
+                    String(buf, 0, maxOf(0, n), Charsets.ISO_8859_1)
+            }.getOrElse { "Bağlantı kurulamadı: ${it.javaClass.simpleName} ${it.message}" }
+            for (key in listOf("user", "pass")) {
+                val secret = prefs.getString(key, "")!!
+                if (secret != "") info = info.replace("/$secret/", "/***/").replace("=$secret", "=***")
+            }
+            runOnUiThread {
+                if (!isFinishing) AlertDialog.Builder(this).setTitle("Oynatılamadı")
+                    .setMessage("$error\n\n$info").setPositiveButton("TAMAM", null).show()
+            }
         }
     }
 
