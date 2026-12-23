@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var panel: LinearLayout
     private lateinit var search: EditText
     private lateinit var count: TextView
+    private lateinit var now: TextView
     private lateinit var list: ArrayAdapter<String>
     private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
     private var all = listOf<Ch>()
@@ -58,6 +59,7 @@ class MainActivity : Activity() {
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 useHeaders(item?.mediaId)
+                showPlaying(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
                 if (pos > 0) player.seekTo(pos)
             }
@@ -78,7 +80,24 @@ class MainActivity : Activity() {
         panel.addView(buttons("Hepsi" to { setTab(0) }, "Film" to { setTab(1) },
             "Dizi" to { setTab(2) }, "Canlı" to { setTab(3) }))
 
-        list = ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList<String>())
+        now = TextView(this)
+        now.textSize = 16f
+        now.setTextColor(0xFF4DA3FF.toInt())
+        now.setPadding(24, 12, 24, 12)
+        now.visibility = View.GONE
+        panel.addView(now, 0)
+
+        // oynatılan satır: mavi zemin ve ▶
+        list = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, ArrayList<String>()) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                val c = rows.getOrNull(position)
+                val on = c != null && c.url != "" && c.url == player.currentMediaItem?.mediaId
+                v.setBackgroundColor(if (on) 0xFF1F6FC4.toInt() else 0)
+                if (on) v.text = "▶  ${c?.name}"
+                return v
+            }
+        }
         val lv = ListView(this)
         lv.adapter = list
         lv.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
@@ -151,6 +170,13 @@ class MainActivity : Activity() {
             c.url.startsWith("series:") -> episodes(c)
             else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
         }
+    }
+
+    private fun showPlaying(url: String?) {
+        val name = queue.firstOrNull { it.url == url }?.name ?: return
+        now.text = "▶  $name"
+        now.visibility = View.VISIBLE
+        list.notifyDataSetChanged()
     }
 
     private fun useHeaders(url: String?) {
