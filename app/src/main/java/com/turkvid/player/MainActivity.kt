@@ -4,6 +4,12 @@ import android.app.*
 import android.content.*
 import android.content.ClipboardManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.util.LruCache
+import java.util.concurrent.Executors
 import android.net.Uri
 import android.os.*
 import android.provider.OpenableColumns
@@ -20,13 +26,19 @@ import java.io.File
 import java.net.*
 import kotlin.concurrent.thread
 
-data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null)
+data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null)
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
 const val FAVS = "★ FAVORİLER"
 
 class MainActivity : Activity() {
+    companion object { private var pending: Pair<List<Ch>, Ch>? = null }   // tema değişince oynatmayı sürdür
+    private val images = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val pool = Executors.newFixedThreadPool(4)
+    private val loading = HashSet<String>()
     private lateinit var player: ExoPlayer
     private lateinit var view: PlayerView
     private lateinit var panel: LinearLayout
@@ -45,6 +57,8 @@ class MainActivity : Activity() {
     private val tried = HashMap<String, MutableSet<String>>()
 
     override fun onCreate(state: Bundle?) {
+        setTheme(if (prefs.getBoolean("light", false)) android.R.style.Theme_Material_Light_NoActionBar
+            else android.R.style.Theme_Material_NoActionBar)
         super.onCreate(state)
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         val http = ResolvingDataSource.Factory(web) { it.withAdditionalHeaders(headers) }
@@ -54,6 +68,7 @@ class MainActivity : Activity() {
             .setPreferredAudioLanguages("tr", "tur").build()
         player.addListener(object : Player.Listener {
             override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) seen(o.mediaItem?.mediaId, true)
                 if (o.mediaItemIndex != n.mediaItemIndex) save(o.mediaItem,
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else o.positionMs)
             }
@@ -62,6 +77,13 @@ class MainActivity : Activity() {
                 showPlaying(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
                 if (pos > 0) player.seekTo(pos)
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) {
+                    val url = player.currentMediaItem?.mediaId
+                    seen(url, true)
+                    prefs.edit().remove("pos:$url").apply()
+                }
             }
             override fun onPlayerError(error: PlaybackException) = retry(error)
         })
@@ -76,7 +98,7 @@ class MainActivity : Activity() {
         panel = column()
         root.addView(view, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels * 9 / 16))
         root.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
-        panel.addView(buttons("M3U LİNK" to ::askM3u, "XTREAM" to ::askXtream, "DOSYA" to ::pickFile))
+        panel.addView(buttons("M3U LİNK" to ::askM3u, "XTREAM" to ::askXtream, "DOSYA" to ::pickFile, "AÇIK / KOYU" to ::toggleTheme))
         panel.addView(buttons("Hepsi" to { setTab(0) }, "Film" to { setTab(1) },
             "Dizi" to { setTab(2) }, "Canlı" to { setTab(3) }))
 
@@ -93,8 +115,12 @@ class MainActivity : Activity() {
                 val v = super.getView(position, convertView, parent) as TextView
                 val c = rows.getOrNull(position)
                 val on = c != null && c.url != "" && c.url == player.currentMediaItem?.mediaId
-                v.setBackgroundColor(if (on) 0xFF1F6FC4.toInt() else 0)
-                if (on) v.text = "▶  ${c?.name}"
+                v.setBackgroundColor(if (on) 0x664DA3FF else 0)
+                if (c != null && c.url != "") {
+                    val mark = if (on) "▶  " else if (c.url in set("seen")) "✓  " else ""
+                    v.text = mark + c.name
+                }
+                poster(v, c?.takeIf { it.url != "" }?.logo)
                 return v
             }
         }
@@ -119,6 +145,7 @@ class MainActivity : Activity() {
 
         runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
         render()
+        pending?.let { (q, c) -> pending = null; play(c, q) }
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -177,6 +204,58 @@ class MainActivity : Activity() {
         now.text = "▶  $name"
         now.visibility = View.VISIBLE
         list.notifyDataSetChanged()
+    }
+
+    private fun seen(url: String?, on: Boolean) {
+        if (url == null || url.contains("/live/")) return
+        val old = set("seen")
+        if ((url in old) == on) return
+        prefs.edit().putStringSet("seen", if (on) old + url else old - url).apply()
+        list.notifyDataSetChanged()
+    }
+
+    private fun toggleTheme() {
+        prefs.edit().putBoolean("light", !prefs.getBoolean("light", false)).apply()
+        val id = player.currentMediaItem?.mediaId
+        queue.firstOrNull { it.url == id }?.let { pending = queue to it }
+        save(player.currentMediaItem, player.currentPosition)
+        recreate()
+    }
+
+    // Afiş: arka planda indirilir, küçültülüp bellekte tutulur.
+    private fun poster(v: TextView, url: String?) {
+        if (url == null || !url.startsWith("http")) {
+            v.setCompoundDrawables(null, null, null, null)
+            return
+        }
+        val d = resources.displayMetrics.density
+        val w = (44 * d).toInt()
+        val bmp = images.get(url)
+        val pic = if (bmp != null) BitmapDrawable(resources, bmp) else ColorDrawable(0x33888888)
+        pic.setBounds(0, 0, w, (64 * d).toInt())
+        v.setCompoundDrawables(pic, null, null, null)
+        v.compoundDrawablePadding = (12 * d).toInt()
+        if (bmp != null || !loading.add(url)) return
+        pool.execute {
+            val loaded = runCatching {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.setRequestProperty("User-Agent", UA)
+                c.connectTimeout = 10000
+                c.readTimeout = 10000
+                val bytes = c.inputStream.use { it.readBytes() }
+                val o = BitmapFactory.Options()
+                o.inJustDecodeBounds = true
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                o.inSampleSize = maxOf(1, o.outWidth / w)
+                o.inJustDecodeBounds = false
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+            }.getOrNull()
+            if (loaded != null) runOnUiThread {
+                images.put(url, loaded)
+                loading.remove(url)
+                list.notifyDataSetChanged()
+            }
+        }
     }
 
     private fun useHeaders(url: String?) {
@@ -265,17 +344,24 @@ class MainActivity : Activity() {
 
     private fun save(item: MediaItem?, pos: Long) {
         val url = item?.mediaId ?: return
+        if (item.mediaId == player.currentMediaItem?.mediaId) {
+            if (player.playbackState == Player.STATE_ENDED) return
+            if (player.duration > 0 && pos > player.duration * 9 / 10 && !player.isCurrentMediaItemLive) seen(url, true)
+        }
         if (!url.contains("/live/")) prefs.edit().putLong("pos:$url", pos).apply()
     }
 
     private fun menu(c: Ch) {
         val fav = set("fav")
-        val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir")
+        val watched = c.url in set("seen")
+        val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir",
+            if (watched) "İzlendi işaretini kaldır" else "İzlendi işaretle")
         AlertDialog.Builder(this).setTitle(c.name).setItems(names) { _, i ->
             when (i) {
                 0 -> { prefs.edit().putStringSet("fav", if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
                 1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("link", c.url))
+                3 -> seen(c.url, !watched)
                 else -> runCatching {
                     val ext = c.url.substringAfterLast('.').take(4)
                     val name = c.name.replace(Regex("[^\\p{L}\\p{N} ]"), "_") + "." + ext
@@ -347,7 +433,8 @@ class MainActivity : Activity() {
                     "live" -> link(type, o.optString("stream_id"), "m3u8")
                     else -> link(type, o.optString("stream_id"), o.optString("container_extension", "mp4"))
                 }
-                out.append("#EXTINF:-1 group-title=\"${names[o.optString("category_id")] ?: "DİĞER"}\",")
+                val icon = o.optString("stream_icon").ifBlank { o.optString("cover") }.replace("\"", "")
+                out.append("#EXTINF:-1 tvg-logo=\"$icon\" group-title=\"${names[o.optString("category_id")] ?: "DİĞER"}\",")
                     .append(o.optString("name")).append('\n').append(url).append('\n')
             }
         }
@@ -362,7 +449,7 @@ class MainActivity : Activity() {
             for (i in 0 until a.length()) {
                 val e = a.getJSONObject(i)
                 val n = "${show.name} S${season}E${e.optString("episode_num")}"
-                found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group))
+                found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group, logo = show.logo))
             }
         }
         runOnUiThread {
@@ -397,17 +484,20 @@ class MainActivity : Activity() {
         var grp = "GENEL"
         var ua: String? = null
         var ref: String? = null
+        var logo: String? = null
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
                 grp = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
+                logo = Regex("tvg-logo=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null }
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
             } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
                 ref = line.substringAfter('=')
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
-                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref))
+                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo))
+                logo = null
                 ua = null
                 ref = null
                 name = ""
@@ -472,6 +562,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         player.release()
+        pool.shutdownNow()
         super.onDestroy()
     }
 }
