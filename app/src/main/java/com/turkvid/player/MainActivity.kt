@@ -20,9 +20,9 @@ import java.io.File
 import java.net.*
 import kotlin.concurrent.thread
 
-data class Ch(val name: String, val url: String, val group: String)
+data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null)
 
-const val UA = "Mozilla/5.0 TurKViD"
+const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
 const val FAVS = "★ FAVORİLER"
 
@@ -40,10 +40,13 @@ class MainActivity : Activity() {
     private var tab = 0
     private var queue = listOf<Ch>()
     private var full = false
+    @Volatile private var headers = mapOf("User-Agent" to UA)
+    private val tried = HashMap<String, Int>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val http = DefaultHttpDataSource.Factory().setUserAgent(UA).setAllowCrossProtocolRedirects(true)
+        val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = ResolvingDataSource.Factory(web) { it.withAdditionalHeaders(headers) }
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))).build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -54,10 +57,11 @@ class MainActivity : Activity() {
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else o.positionMs)
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                useHeaders(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
                 if (pos > 0) player.seekTo(pos)
             }
-            override fun onPlayerError(error: PlaybackException) = toast("Oynatılamadı")
+            override fun onPlayerError(error: PlaybackException) = retry(error)
         })
 
         view = PlayerView(this)
@@ -149,10 +153,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun useHeaders(url: String?) {
+        val c = queue.firstOrNull { it.url == url } ?: return
+        val u = Uri.parse(c.url)
+        headers = mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
+    }
+
+    // Uzantı yanıltıcı olabilir (ör. .mp4 adresi HLS'e yönlenir): sırayla HLS ve TS olarak dene.
+    private fun retry(error: PlaybackException) {
+        val item = player.currentMediaItem ?: return
+        val step = tried[item.mediaId] ?: 0
+        val types = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
+        if (step < types.size && item.mediaId.startsWith("http")) {
+            tried[item.mediaId] = step + 1
+            player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMimeType(types[step]).build())
+            player.prepare()
+            player.play()
+        } else {
+            val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            toast("Oynatılamadı: " + (if (http != null) "HTTP $http" else error.errorCodeName))
+        }
+    }
+
     private fun play(c: Ch, from: List<Ch>) {
         save(player.currentMediaItem, player.currentPosition)
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
+        tried.clear()
+        useHeaders(c.url)
         val items = queue.map { MediaItem.Builder().setUri(it.url).setMediaId(it.url).build() }
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
         player.prepare()
@@ -291,13 +319,21 @@ class MainActivity : Activity() {
         val out = ArrayList<Ch>()
         var name = ""
         var grp = "GENEL"
+        var ua: String? = null
+        var ref: String? = null
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
                 grp = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
+            } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
+                ua = line.substringAfter('=')
+            } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
+                ref = line.substringAfter('=')
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
-                out.add(Ch(name.ifBlank { "KANAL" }, line, grp))
+                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref))
+                ua = null
+                ref = null
                 name = ""
                 grp = "GENEL"
             }
@@ -306,14 +342,19 @@ class MainActivity : Activity() {
     }
 
     private fun pickFile() = startActivityForResult(
-        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 1)
+        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data ?: return
-        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         var name = "Video"
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) name = it.getString(0) }
+        val type = contentResolver.getType(uri) ?: ""
+        if (name.lowercase().endsWith(".m3u") || name.lowercase().endsWith(".m3u8") || type.contains("mpegurl")) {
+            background { apply(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
+            return
+        }
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         prefs.edit().putStringSet("local", set("local") + "$name\n$uri").apply()
         render()
         play(Ch(name, uri.toString(), LOCAL), locals())
