@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var count: TextView
     private lateinit var now: TextView
+    private lateinit var audioButton: Button
     private lateinit var list: ArrayAdapter<String>
     private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
     private var all = listOf<Ch>()
@@ -85,6 +86,9 @@ class MainActivity : Activity() {
                     prefs.edit().remove("pos:$url").apply()
                 }
             }
+            override fun onTracksChanged(tracks: Tracks) {
+                audioButton.visibility = if (audioTracks().size > 1) View.VISIBLE else View.GONE
+            }
             override fun onPlayerError(error: PlaybackException) = retry(error)
         })
 
@@ -108,6 +112,11 @@ class MainActivity : Activity() {
         now.setPadding(24, 12, 24, 12)
         now.visibility = View.GONE
         panel.addView(now, 0)
+        audioButton = Button(this)
+        audioButton.text = "SES İZİ"
+        audioButton.visibility = View.GONE      // yalnız birden fazla ses izi varsa görünür
+        audioButton.setOnClickListener { chooseAudio() }
+        panel.addView(audioButton, 1)
 
         // oynatılan satır: mavi zemin ve ▶
         list = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, ArrayList<String>()) {
@@ -212,6 +221,25 @@ class MainActivity : Activity() {
         if ((url in old) == on) return
         prefs.edit().putStringSet("seen", if (on) old + url else old - url).apply()
         list.notifyDataSetChanged()
+    }
+
+    private fun audioTracks() = player.currentTracks.groups
+        .filter { it.type == C.TRACK_TYPE_AUDIO }
+        .flatMap { g -> (0 until g.length).filter { g.isTrackSupported(it) }.map { g to it } }
+
+    private fun chooseAudio() {
+        val tracks = audioTracks()
+        val names = tracks.mapIndexed { n, (g, i) ->
+            val f = g.getTrackFormat(i)
+            f.label ?: f.language?.let { java.util.Locale(it).displayLanguage } ?: "Ses ${n + 1}"
+        }.toTypedArray()
+        val selected = tracks.indexOfFirst { (g, i) -> g.isTrackSelected(i) }
+        AlertDialog.Builder(this).setTitle("Ses izi").setSingleChoiceItems(names, selected) { dialog, n ->
+            val (g, i) = tracks[n]
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+            dialog.dismiss()
+        }.show()
     }
 
     private fun toggleTheme() {
