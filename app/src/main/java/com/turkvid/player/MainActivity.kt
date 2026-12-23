@@ -45,7 +45,7 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var count: TextView
     private lateinit var now: TextView
-    private lateinit var audioButton: Button
+    private lateinit var audioButton: TextView
     private lateinit var list: ArrayAdapter<String>
     private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
     private var all = listOf<Ch>()
@@ -87,7 +87,7 @@ class MainActivity : Activity() {
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
-                audioButton.visibility = if (audioTracks().size > 1) View.VISIBLE else View.GONE
+                audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
             override fun onPlayerError(error: PlaybackException) = retry(error)
         })
@@ -96,6 +96,19 @@ class MainActivity : Activity() {
         view.player = player
         view.setShowSubtitleButton(true)      // ses izi: oynatıcıdaki dişli menüsü
         view.keepScreenOn = true
+        // "SES" düğmesi: oynatıcı çubuğunda altyazı (CC) düğmesinin yanında
+        audioButton = TextView(this)
+        audioButton.text = "SES"
+        audioButton.textSize = 14f
+        audioButton.setTypeface(null, 1)
+        audioButton.setTextColor(-1)
+        audioButton.gravity = Gravity.CENTER
+        audioButton.alpha = 0.4f
+        audioButton.setOnClickListener { if (audioTracks().isNotEmpty()) chooseAudio() }
+        val cc = view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)
+        val controls = cc.parent as ViewGroup
+        val size = (48 * resources.displayMetrics.density).toInt()
+        controls.addView(audioButton, controls.indexOfChild(cc), LinearLayout.LayoutParams(size, size))
         view.setFullscreenButtonClickListener { fullscreen(it) }
 
         val root = column()
@@ -112,11 +125,6 @@ class MainActivity : Activity() {
         now.setPadding(24, 12, 24, 12)
         now.visibility = View.GONE
         panel.addView(now, 0)
-        audioButton = Button(this)
-        audioButton.text = "SES İZİ"
-        audioButton.visibility = View.GONE      // yalnız birden fazla ses izi varsa görünür
-        audioButton.setOnClickListener { chooseAudio() }
-        panel.addView(audioButton, 1)
 
         // oynatılan satır: mavi zemin ve ▶
         list = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, ArrayList<String>()) {
