@@ -1,0 +1,359 @@
+package com.turkvid.player
+
+import android.app.*
+import android.content.*
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.*
+import android.provider.OpenableColumns
+import android.text.*
+import android.view.*
+import android.widget.*
+import androidx.media3.common.*
+import androidx.media3.datasource.*
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import org.json.*
+import java.io.File
+import java.net.*
+import kotlin.concurrent.thread
+
+data class Ch(val name: String, val url: String, val group: String)
+
+const val UA = "Mozilla/5.0 TurKViD"
+const val LOCAL = "YEREL DOSYALAR"
+const val FAVS = "★ FAVORİLER"
+
+class MainActivity : Activity() {
+    private lateinit var player: ExoPlayer
+    private lateinit var view: PlayerView
+    private lateinit var panel: LinearLayout
+    private lateinit var search: EditText
+    private lateinit var count: TextView
+    private lateinit var list: ArrayAdapter<String>
+    private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
+    private var all = listOf<Ch>()
+    private var rows = listOf<Ch?>()          // null: geri satırı; url boş: kategori
+    private var group: String? = null
+    private var tab = 0
+    private var queue = listOf<Ch>()
+    private var full = false
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val http = DefaultHttpDataSource.Factory().setUserAgent(UA).setAllowCrossProtocolRedirects(true)
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))).build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguages("tr", "tur").build()
+        player.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) {
+                if (o.mediaItemIndex != n.mediaItemIndex) save(o.mediaItem,
+                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else o.positionMs)
+            }
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                val pos = prefs.getLong("pos:" + item?.mediaId, 0)
+                if (pos > 0) player.seekTo(pos)
+            }
+            override fun onPlayerError(error: PlaybackException) = toast("Oynatılamadı")
+        })
+
+        view = PlayerView(this)
+        view.player = player
+        view.setShowSubtitleButton(true)      // ses izi: oynatıcıdaki dişli menüsü
+        view.keepScreenOn = true
+        view.setFullscreenButtonClickListener { fullscreen(it) }
+
+        val root = column()
+        panel = column()
+        root.addView(view, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels * 9 / 16))
+        root.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
+        panel.addView(buttons("M3U LİNK" to ::askM3u, "XTREAM" to ::askXtream, "DOSYA" to ::pickFile))
+        panel.addView(buttons("Hepsi" to { setTab(0) }, "Film" to { setTab(1) },
+            "Dizi" to { setTab(2) }, "Canlı" to { setTab(3) }))
+
+        list = ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList<String>())
+        val lv = ListView(this)
+        lv.adapter = list
+        lv.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
+        lv.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
+        panel.addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        search = EditText(this)
+        search.hint = "Ara"
+        search.setSingleLine()
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) = render()
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        panel.addView(search)
+        count = TextView(this)
+        panel.addView(count)
+        setContentView(root)
+
+        runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
+        render()
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun buttons(vararg b: Pair<String, () -> Unit>) = LinearLayout(this).apply {
+        for ((text, action) in b) addView(Button(context).apply {
+            this.text = text
+            setOnClickListener { action() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun set(key: String) = prefs.getStringSet(key, emptySet())!!
+
+    private fun kind(c: Ch): Int {
+        val g = c.group.uppercase()
+        return when {
+            c.url.contains("/live/") || g.contains("CANLI") -> 3
+            c.url.contains("/series/") || c.url.startsWith("series:") ||
+                Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE).containsMatchIn(c.name) -> 2
+            else -> 1
+        }
+    }
+
+    private fun locals() = set("local").map {
+        val p = it.split("\n")
+        Ch(p[0], p[1], LOCAL)
+    }
+
+    private fun setTab(t: Int) { tab = t; group = null; render() }
+
+    private fun render() {
+        val q = search.text.toString().trim().lowercase()
+        val items = (all + locals()).filter { tab == 0 || kind(it) == tab }
+        val fav = set("fav")
+        rows = when {
+            q != "" -> items.filter { it.name.lowercase().contains(q) }
+            group == null -> (if (items.any { it.url in fav }) listOf(Ch(FAVS, "", FAVS)) else listOf()) +
+                items.map { it.group }.distinct().map { Ch(it, "", it) }
+            else -> listOf<Ch?>(null) + items.filter { if (group == FAVS) it.url in fav else it.group == group }
+        }
+        list.clear()
+        list.addAll(rows.map { if (it == null) "‹ Geri" else if (it.url == "") "▸ ${it.name}" else it.name })
+        count.text = "Görünür girdiler: ${rows.count { it != null && it.url != "" }}"
+    }
+
+    private fun tap(c: Ch?) {
+        when {
+            c == null -> { group = null; render() }
+            c.url == "" -> { group = c.group; render() }
+            c.url.startsWith("series:") -> episodes(c)
+            else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
+        }
+    }
+
+    private fun play(c: Ch, from: List<Ch>) {
+        save(player.currentMediaItem, player.currentPosition)
+        val i = from.indexOf(c)
+        queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
+        val items = queue.map { MediaItem.Builder().setUri(it.url).setMediaId(it.url).build() }
+        player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
+        player.prepare()
+        player.play()
+    }
+
+    private fun save(item: MediaItem?, pos: Long) {
+        val url = item?.mediaId ?: return
+        if (!url.contains("/live/")) prefs.edit().putLong("pos:$url", pos).apply()
+    }
+
+    private fun menu(c: Ch) {
+        val fav = set("fav")
+        val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir")
+        AlertDialog.Builder(this).setTitle(c.name).setItems(names) { _, i ->
+            when (i) {
+                0 -> { prefs.edit().putStringSet("fav", if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
+                1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("link", c.url))
+                else -> runCatching {
+                    val ext = c.url.substringAfterLast('.').take(4)
+                    val name = c.name.replace(Regex("[^\\p{L}\\p{N} ]"), "_") + "." + ext
+                    require(c.url.startsWith("http") && ext != "m3u8")
+                    (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(
+                        DownloadManager.Request(Uri.parse(c.url)).addRequestHeader("User-Agent", UA)
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_MOVIES, name))
+                    toast("İndirme başladı")
+                }.onFailure { toast("Bu yayın indirilemez") }
+            }
+        }.show()
+    }
+
+    private fun ask(title: String, hints: List<String>, keys: List<String>, done: (List<String>) -> Unit) {
+        val box = column()
+        val fields = hints.indices.map { i -> EditText(this).apply {
+            hint = hints[i]
+            setSingleLine()
+            setText(prefs.getString(keys[i], ""))
+            if (keys[i] == "pass") inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            box.addView(this)
+        } }
+        AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton("YÜKLE") { _, _ ->
+            val v = fields.map { it.text.toString().trim() }
+            val e = prefs.edit()
+            keys.indices.forEach { e.putString(keys[it], v[it]) }
+            e.apply()
+            done(v)
+        }.setNegativeButton("İPTAL", null).show()
+    }
+
+    private fun askM3u() = ask("M3U linki", listOf("http://..."), listOf("m3u")) { v ->
+        background { apply(get(v[0])) }
+    }
+
+    private fun askXtream() = ask("Xtream Giriş", listOf("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre"),
+        listOf("server", "user", "pass")) {
+        background {
+            val text = runCatching { get(base("get.php") + "&type=m3u_plus") }.getOrDefault("")
+            apply(if (text.contains("#EXTINF")) text else fromApi())
+        }
+    }
+
+    private fun base(page: String): String {
+        var s = prefs.getString("server", "")!!.trimEnd('/')
+        if (!s.startsWith("http")) s = "http://$s"
+        fun enc(k: String) = URLEncoder.encode(prefs.getString(k, ""), "UTF-8")
+        return "$s/$page?username=${enc("user")}&password=${enc("pass")}"
+    }
+    private fun api(action: String) = get(base("player_api.php") + "&action=$action")
+    private fun link(type: String, id: String, ext: String) =
+        base("x").substringBefore("/x?") + "/$type/${prefs.getString("user", "")}/${prefs.getString("pass", "")}/$id.$ext"
+
+    private fun fromApi(): String {
+        val out = StringBuilder("#EXTM3U\n")
+        for ((type, cats, streams) in listOf(Triple("live", "get_live_categories", "get_live_streams"),
+            Triple("movie", "get_vod_categories", "get_vod_streams"),
+            Triple("series", "get_series_categories", "get_series"))) {
+            val c = JSONArray(api(cats))
+            val names = (0 until c.length()).associate {
+                c.getJSONObject(it).optString("category_id") to c.getJSONObject(it).optString("category_name")
+            }
+            val s = JSONArray(api(streams))
+            for (i in 0 until s.length()) {
+                val o = s.getJSONObject(i)
+                val url = when (type) {
+                    "series" -> "series:" + o.optString("series_id")
+                    "live" -> link(type, o.optString("stream_id"), "m3u8")
+                    else -> link(type, o.optString("stream_id"), o.optString("container_extension", "mp4"))
+                }
+                out.append("#EXTINF:-1 group-title=\"${names[o.optString("category_id")] ?: "DİĞER"}\",")
+                    .append(o.optString("name")).append('\n').append(url).append('\n')
+            }
+        }
+        return out.toString()
+    }
+
+    private fun episodes(show: Ch) = background {
+        val eps = JSONObject(api("get_series_info&series_id=" + show.url.substringAfter(':'))).getJSONObject("episodes")
+        val found = mutableListOf<Ch>()
+        for (season in eps.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }) {
+            val a = eps.getJSONArray(season)
+            for (i in 0 until a.length()) {
+                val e = a.getJSONObject(i)
+                val n = "${show.name} S${season}E${e.optString("episode_num")}"
+                found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group))
+            }
+        }
+        runOnUiThread {
+            AlertDialog.Builder(this).setTitle(show.name)
+                .setItems(found.map { it.name }.toTypedArray()) { _, i -> play(found[i], found) }.show()
+        }
+    }
+
+    private fun background(job: () -> Unit) {
+        toast("Yükleniyor...")
+        thread { runCatching(job).onFailure { runOnUiThread { toast("Yüklenemedi: sunucu ve bilgileri kontrol et") } } }
+    }
+
+    private fun get(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", UA)
+        c.connectTimeout = 30000
+        c.readTimeout = 180000
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    private fun apply(text: String) {
+        val found = parse(text)
+        require(found.isNotEmpty())
+        File(filesDir, "liste.m3u").writeText(text)
+        runOnUiThread { all = found; group = null; render(); toast("Yüklendi: ${found.size}") }
+    }
+
+    private fun parse(text: String): List<Ch> {
+        val out = ArrayList<Ch>()
+        var name = ""
+        var grp = "GENEL"
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXTINF")) {
+                grp = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
+                name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
+            } else if (line.isNotEmpty() && !line.startsWith("#")) {
+                out.add(Ch(name.ifBlank { "KANAL" }, line, grp))
+                name = ""
+                grp = "GENEL"
+            }
+        }
+        return out
+    }
+
+    private fun pickFile() = startActivityForResult(
+        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*"), 1)
+
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        val uri = data?.data ?: return
+        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        var name = "Video"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) name = it.getString(0) }
+        prefs.edit().putStringSet("local", set("local") + "$name\n$uri").apply()
+        render()
+        play(Ch(name, uri.toString(), LOCAL), locals())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun fullscreen(on: Boolean) {
+        full = on
+        requestedOrientation = if (on) 6 else -1     // 6: yatay (sensör)
+        panel.visibility = if (on) View.GONE else View.VISIBLE
+        window.decorView.systemUiVisibility = if (on) 0x1006 else 0
+        view.layoutParams.height = if (on) -1 else
+            minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
+        view.requestLayout()
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        if (!full && c.orientation == Configuration.ORIENTATION_LANDSCAPE) view.layoutParams.height =
+            resources.displayMetrics.heightPixels / 2
+        else if (!full) view.layoutParams.height = resources.displayMetrics.widthPixels * 9 / 16
+        view.requestLayout()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            full -> fullscreen(false)
+            group != null -> { group = null; render() }
+            else -> super.onBackPressed()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        save(player.currentMediaItem, player.currentPosition)
+        player.pause()
+    }
+
+    override fun onDestroy() {
+        player.release()
+        super.onDestroy()
+    }
+}
