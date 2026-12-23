@@ -41,7 +41,7 @@ class MainActivity : Activity() {
     private var queue = listOf<Ch>()
     private var full = false
     @Volatile private var headers = mapOf("User-Agent" to UA)
-    private val tried = HashMap<String, Int>()
+    private val tried = HashMap<String, MutableSet<String>>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -159,14 +159,28 @@ class MainActivity : Activity() {
         headers = mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
     }
 
-    // Uzantı yanıltıcı olabilir (ör. .mp4 adresi HLS'e yönlenir): sırayla HLS ve TS olarak dene.
+    // Uzantısı bilinen dosya olmayan internet linkleri önce HLS olarak açılır.
+    private fun media(url: String): MediaItem {
+        val b = MediaItem.Builder().setUri(url).setMediaId(url)
+        val ext = (Uri.parse(url).lastPathSegment ?: "").substringAfterLast('.', "").lowercase()
+        val file = ext in listOf("mp4", "mkv", "avi", "ts", "mov", "webm", "flv", "mpg", "mp3", "m4v")
+        if (url.startsWith("http") && !file) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        return b.build()
+    }
+
+    // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
     private fun retry(error: PlaybackException) {
         val item = player.currentMediaItem ?: return
-        val step = tried[item.mediaId] ?: 0
-        val types = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
-        if (step < types.size && item.mediaId.startsWith("http")) {
-            tried[item.mediaId] = step + 1
-            player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMimeType(types[step]).build())
+        val done = tried.getOrPut(item.mediaId) { mutableSetOf() }
+        val next = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
+            .firstOrNull { it !in done && it != item.localConfiguration?.mimeType }
+        if (next != null && item.mediaId.startsWith("http")) {
+            done.add(next)
+            val index = player.currentMediaItemIndex
+            val pos = player.currentPosition
+            val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }.toMutableList()
+            items[index] = item.buildUpon().setMimeType(next).build()
+            player.setMediaItems(items, index, pos)
             player.prepare()
             player.play()
         } else {
@@ -180,11 +194,20 @@ class MainActivity : Activity() {
         val sent = headers
         thread {
             var info = runCatching {
-                val c = URL(url).openConnection() as HttpURLConnection
-                sent.forEach { c.setRequestProperty(it.key, it.value) }
-                c.connectTimeout = 15000
-                c.readTimeout = 15000
-                val code = c.responseCode
+                var next = URL(url)
+                var c: HttpURLConnection
+                var code: Int
+                var hops = 0
+                while (true) {
+                    c = next.openConnection() as HttpURLConnection
+                    sent.forEach { c.setRequestProperty(it.key, it.value) }
+                    c.connectTimeout = 15000
+                    c.readTimeout = 15000
+                    code = c.responseCode
+                    val to = c.getHeaderField("Location")
+                    if (code !in 300..399 || to == null || hops++ >= 5) break
+                    next = URL(next, to)
+                }
                 val buf = ByteArray(200)
                 val stream = if (code < 400) c.inputStream else c.errorStream
                 val n = stream?.use { it.read(buf) } ?: 0
@@ -208,7 +231,7 @@ class MainActivity : Activity() {
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
         useHeaders(c.url)
-        val items = queue.map { MediaItem.Builder().setUri(it.url).setMediaId(it.url).build() }
+        val items = queue.map { media(it.url) }
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
         player.prepare()
         player.play()
