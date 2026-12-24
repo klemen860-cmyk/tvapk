@@ -37,8 +37,12 @@ const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
 const val FAVS = "★ FAVORİLER"
 
+private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
+    val meta: Map<String, Pair<Double, Long>>, val tab: Int)
+
 class MainActivity : Activity() {
-    companion object { private var pending: Pair<List<Ch>, Ch>? = null }   // tema değişince oynatmayı sürdür
+    companion object { private var pending: Pair<List<Ch>, Ch>? = null
+        private var kept: Kept? = null }   // tema değişince oynatmayı sürdür
     private val images = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -207,10 +211,20 @@ class MainActivity : Activity() {
         details.visibility = View.GONE
         panel.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        runCatching { readMeta() }
-        refreshMeta()
 
-        runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
+        // Tema değişiminde liste dosyadan tekrar okunmaz.
+        val old = kept
+        kept = null
+        if (old != null) {
+            all = old.all
+            meta = old.meta
+            tab = old.tab
+            old.byTab?.let { byTab = it; cached = all }
+        } else {
+            runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
+            runCatching { readMeta() }
+            refreshMeta()
+        }
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
     }
@@ -601,6 +615,7 @@ class MainActivity : Activity() {
         val id = player.currentMediaItem?.mediaId
         queue.firstOrNull { it.url == id }?.let { pending = queue to it }
         save(player.currentMediaItem, player.currentPosition)
+        kept = Kept(all, byTab.takeIf { cached === all }, meta, tab)
         recreate()
     }
 
