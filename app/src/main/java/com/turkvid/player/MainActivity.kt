@@ -37,6 +37,25 @@ const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
 const val FAVS = "★ FAVORİLER"
 
+// Bölüm adından dizi adı, sezon ve bölüm numarası: "Ad S01 E02", "Ad 1. Sezon 2. Bölüm", "Ad 5. Bölüm".
+data class Ep(val show: String, val season: Int, val number: Int, val title: String)
+
+private val episodePatterns = listOf(
+    "(?<![\\p{L}\\d])S(\\d{1,3})[ ._-]*EP?[ ._-]?(\\d{1,4})",
+    "(?<!\\d)(\\d{1,3}) *\\.? *Sezon *[-:|]? *(\\d{1,4}) *\\.? *B[öo]l[üu]m",
+    "(?<!\\p{L})Sezon *(\\d{1,3}) *[-:|]? *B[öo]l[üu]m *(\\d{1,4})",
+    "(?<!\\d)()(\\d{1,4}) *\\. *B[öo]l[üu]m",
+    "(?<!\\p{L})()B[öo]l[üu]m *(\\d{1,4})",
+).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+fun episodeOf(name: String): Ep? {
+    val m = episodePatterns.firstNotNullOfOrNull { it.find(name) } ?: return null
+    val show = name.substring(0, m.range.first).trim(' ', '-', '_', '.', '|', ':', '(', '[')
+    if (show == "") return null
+    val title = name.substring(m.range.last + 1).trim(' ', '-', '_', '.', '|', ':', ')', ']')
+    return Ep(show, m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toInt(), title)
+}
+
 private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
     val meta: Map<String, Pair<Double, Long>>, val tab: Int)
 
@@ -64,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
+    private var spot = 0                      // diziden geri dönünce listedeki yer
     private lateinit var find: View
     private lateinit var gear: View
     private lateinit var dots: View
@@ -496,7 +516,7 @@ class MainActivity : Activity() {
             name.setLines(2)
             box.addView(name, LinearLayout.LayoutParams(-1, -2))
         } else {
-            val ep = if (eps != null) Regex("S(\\d+)E(\\d+)$").find(c.name) else null
+            val ep = if (eps != null) episodeOf(c.name) else null
             if (ep == null) {
                 val pic = ImageView(this)
                 poster(pic, c.logo)
@@ -504,8 +524,8 @@ class MainActivity : Activity() {
             }
             val texts = column()
             texts.setPadding(dp(14), 0, 0, 0)
-            texts.addView(label(mark + (ep?.let { "Bölüm " + it.groupValues[2] } ?: c.name), 16f, if (on) accent else fg))
-            val sub = ep?.let { "Sezon " + it.groupValues[1] } ?: c.group
+            texts.addView(label(mark + (ep?.let { "Bölüm ${it.number}" + if (it.title != "") " - ${it.title}" else "" } ?: c.name), 16f, if (on) accent else fg))
+            val sub = ep?.let { "Sezon ${it.season}" } ?: c.group
             texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim))
             box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -521,7 +541,57 @@ class MainActivity : Activity() {
     private var byTab = mapOf<Int, List<Ch>>()
     private fun itemsOf(t: Int): List<Ch> {
         if (cached !== all) { byTab = all.groupBy { kind(it) }; cached = all }
-        return byTab[t].orEmpty() + locals().filter { kind(it) == t }
+        val items = byTab[t].orEmpty() + locals().filter { kind(it) == t }
+        return if (t == 2) grouped(items) else items
+    }
+
+    private var groupedFrom: List<Ch>? = null
+    private var shows = listOf<Ch>()                  // her dizi için tek logo
+    private var showEps = mapOf<String, List<Ch>>()   // dizi -> bölümleri
+    private var showOf = mapOf<String, String>()      // bölüm linki -> dizi
+
+    // Aynı dizinin bölümlerini tek kayıtta toplar; liste değişmedikçe yeniden hesaplanmaz.
+    private fun grouped(items: List<Ch>): List<Ch> {
+        if (items == groupedFrom) return shows
+        val out = LinkedHashMap<String, Ch>()
+        val found = HashMap<String, MutableList<Pair<Ch, Ep>>>()
+        val owner = HashMap<String, String>()
+        for (c in items) {
+            val ep = if (c.url.startsWith("series:")) null else episodeOf(c.name)
+            if (ep == null) { out[c.url] = c; continue }
+            val id = "show:" + c.group + "|" + ep.show.lowercase()
+            val show = out[id]
+            if (show == null) out[id] = Ch(ep.show, id, c.group, logo = c.logo)
+            else if (show.logo == null && c.logo != null) out[id] = show.copy(logo = c.logo)
+            found.getOrPut(id) { mutableListOf() }.add(c to ep)
+            owner[c.url] = id
+        }
+        showEps = found.mapValues { (_, list) ->
+            list.sortedWith(compareBy({ it.second.season }, { it.second.number })).map { it.first }
+        }
+        showOf = owner
+        shows = out.values.toList()
+        groupedFrom = items
+        return shows
+    }
+
+    private fun isShow(c: Ch) = c.url.startsWith("show:") || c.url.startsWith("series:")
+
+    // Tek sezon varsa bölümler doğrudan, birden çoksa sezon seçildikten sonra listelenir.
+    private fun openSeries(show: Ch, found: List<Ch>) {
+        val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
+        fun open(list: List<Ch>) {
+            if (eps == null) spot = grid.firstVisiblePosition
+            series = show
+            eps = list
+            render()
+            grid.setSelection(0)
+            slide(1)
+        }
+        if (seasons.size <= 1) return open(found)
+        val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(show.name)
+            .setItems(names) { _, i -> open(seasons.values.elementAt(i)) }.show()
     }
 
     private fun kind(c: Ch): Int {
@@ -558,7 +628,10 @@ class MainActivity : Activity() {
                     items.groupingBy { it.group }.eachCount().map { tile(it.key, it.value) }
             }
             group == ALL -> items
-            group == RECENT -> { val byUrl = items.associateBy { it.url }; recent().mapNotNull { byUrl[it] } }
+            group == RECENT -> {
+                val byUrl = items.associateBy { it.url }
+                recent().mapNotNull { byUrl[if (tab == 2) showOf[it] ?: it else it] }.distinct()
+            }
             group == FAVS -> items.filter { it.url in fav }
             else -> items.filter { it.group == group }
         }
@@ -601,7 +674,8 @@ class MainActivity : Activity() {
             c == null -> return
             c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
-            else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
+            c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
+            else -> play(c, rows.filterNotNull().filter { it.url != "" && !isShow(it) })
         }
     }
 
@@ -616,7 +690,11 @@ class MainActivity : Activity() {
             infoUrl = null
             if (full) setFull(false)
             requestedOrientation = -1
-        } else if (eps != null) eps = null
+        } else if (eps != null) {
+            eps = null
+            render()
+            grid.setSelection(spot)
+        }
         else if (search.text.isNotEmpty()) search.setText("")
         else group = null
         render()
@@ -797,7 +875,8 @@ class MainActivity : Activity() {
         val watched = c.url in set("seen")
         val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir",
             if (watched) "İzlendi işaretini kaldır" else "İzlendi işaretle")
-        AlertDialog.Builder(this).setTitle(c.name).setItems(names) { _, i ->
+        val shown = if (isShow(c)) arrayOf(names[0]) else names
+        AlertDialog.Builder(this).setTitle(c.name).setItems(shown) { _, i ->
             when (i) {
                 0 -> { prefs.edit().putStringSet("fav", if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
                 1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
@@ -892,12 +971,7 @@ class MainActivity : Activity() {
                 found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group, logo = show.logo))
             }
         }
-        runOnUiThread {
-            val seasons = found.groupBy { it.name.substringAfterLast(" S").substringBefore("E") }
-            val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
-            AlertDialog.Builder(this).setTitle(show.name)
-                .setItems(names) { _, i -> this@MainActivity.series = show; this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
-        }
+        runOnUiThread { openSeries(show, found) }
     }
 
     private fun background(job: () -> Unit) {
