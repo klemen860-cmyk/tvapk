@@ -3,9 +3,9 @@ android {
     namespace "com.turkvid.player"
     compileSdk 34
     defaultConfig { applicationId "com.turkvid.player"; minSdk 24; targetSdk 34; 
-        // GitHub her derlemede sürümü artırır; uygulama yeni sürümü böyle anlar.
+        // GitHub her derlemede sürümü artırır; yeni APK eskisinin üzerine kurulur.
         def runNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger()
-        versionCode 100 + runNo; versionName "2.8." + runNo }
+        versionCode 100 + runNo; versionName "2.9." + runNo }
     // İmza anahtarı ve şifresi GitHub Secrets'tan gelir, depoya yazılmaz.
     signingConfigs {
         debug {

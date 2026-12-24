@@ -36,8 +36,6 @@ import kotlin.concurrent.thread
 data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null)
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-// Güncelleme: bu linkteki APK'nın sürümü kuruludan yeniyse kurulması önerilir.
-const val UPDATE_URL = "https://drive.google.com/uc?export=download&id=12QTxCA1La3JBqHDv0dNYWKUU1Wf9XRi7&confirm=t"
 const val LOCAL = "YEREL DOSYALAR"
 const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
@@ -117,7 +115,7 @@ class MainActivity : Activity() {
     private lateinit var grid: GridView
     private lateinit var header: LinearLayout
     private lateinit var tabs: LinearLayout
-    private lateinit var selector: TextView
+    private lateinit var selector: LinearLayout
     private lateinit var picker: ScrollView
     private lateinit var title: TextView
     private lateinit var brand: ImageView
@@ -246,22 +244,22 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         panel.addView(search)
-        // Liste seçici: sekmelerin üstünde, aşağı doğru açılır.
-        selector = label("", 16f, fg)
-        selector.gravity = Gravity.CENTER
-        selector.setSingleLine()
-        selector.setPadding(dp(16), dp(12), dp(16), dp(12))
-        selector.background = pressable(card)
-        selector.setOnClickListener { if (picker.visibility == View.VISIBLE) closePicker() else openPicker() }
+        // Liste seçici: sekmelerin üstünde; açılan liste içeriğin üzerine gelir.
+        selector = LinearLayout(this)
         panel.addView(selector, LinearLayout.LayoutParams(-1, -2))
+        val stage = FrameLayout(this)
+        val body = column()
+        stage.addView(body, FrameLayout.LayoutParams(-1, -1))
         picker = ScrollView(this)
         picker.visibility = View.GONE
-        panel.addView(picker, LinearLayout.LayoutParams(-1, -2))
+        picker.isFillViewport = true
+        picker.setBackgroundColor((if (light) 0xB3F2F2F5 else 0xC01E1E26).toInt())
+        stage.addView(picker, FrameLayout.LayoutParams(-1, -1))
         tabs = LinearLayout(this)
-        panel.addView(tabs)
+        body.addView(tabs)
         count = label("", 14f, dim)
         count.gravity = Gravity.CENTER
-        panel.addView(count)
+        body.addView(count)
 
         list = object : BaseAdapter() {
             override fun getCount() = rows.size
@@ -276,10 +274,11 @@ class MainActivity : Activity() {
         grid.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
         grid.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
         grid.selector = ColorDrawable(0)
-        panel.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
         details = ScrollView(this)
         details.visibility = View.GONE
-        panel.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
+        panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
@@ -300,7 +299,6 @@ class MainActivity : Activity() {
         }
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
-        if (old == null) checkUpdate(false)
     }
 
     private val yellow = 0xFFE6D435.toInt()
@@ -1002,10 +1000,11 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı", "Listelerim (birden fazla liste)",
-            "Güncellemeyi kontrol et (sürüm ${installedVersion().versionName})")
+        val names = arrayOf("M3U linki ekle", "Xtream girişi ekle", "M3U dosyası / video aç", "Açık / koyu tema",
+            "TMDb API anahtarı", "Listelerim")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
-            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); 4 -> askTmdb(); 5 -> showProfiles(); else -> checkUpdate(true) }
+            when (i) { 0 -> addProfile(false); 1 -> addProfile(true); 2 -> pickFile(); 3 -> toggleTheme()
+                4 -> askTmdb(); else -> showProfiles() }
         }.show()
     }
 
@@ -1189,7 +1188,7 @@ class MainActivity : Activity() {
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
         selector.visibility = tabs.visibility
         if (tabs.visibility != View.VISIBLE) picker.visibility = View.GONE
-        selector.text = activeName() + if (picker.visibility == View.VISIBLE) "  ▲" else "  ▼"
+        if (selector.visibility == View.VISIBLE) fillSelector()
         find.visibility = if (page) View.GONE else View.VISIBLE
         gear.visibility = if (home && !page) View.VISIBLE else View.GONE
         dots.visibility = if (!page) View.VISIBLE else View.GONE
@@ -1496,17 +1495,6 @@ class MainActivity : Activity() {
         }.setNegativeButton("İPTAL", null).show()
     }
 
-    private fun askM3u() = ask("M3U linki", listOf("http://..."), listOf("m3u")) { v ->
-        prefs.edit().putString("source", "m3u").apply()
-        background { apply(get(v[0])) }
-    }
-
-    private fun askXtream() = ask("Xtream Giriş", listOf("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre"),
-        listOf("server", "user", "pass")) {
-        prefs.edit().putString("source", "xtream").apply()
-        background { apply(xtreamText()) }
-    }
-
     private fun base(page: String): String {
         var s = prefs.getString("server", "")!!.trimEnd('/')
         if (!s.startsWith("http")) s = "http://$s"
@@ -1656,7 +1644,7 @@ class MainActivity : Activity() {
     private val recentName get() = if (active == 0) "recent" else "recent_$active"
     private fun listFile(id: Int = active) = if (id == 0) "liste.m3u" else "liste_$id.m3u"
     private fun metaFile(id: Int = active) = if (id == 0) "meta.txt" else "meta_$id.txt"
-    private val connection = listOf("source", "m3u", "server", "user", "pass")
+    private val connection = listOf("source", "m3u", "server", "user", "pass", "file")
 
     // Kayıtlı listeler; etkin olanın bilgileri her seferinde güncel ayarlardan alınır.
     private fun profiles(): MutableList<JSONObject> {
@@ -1677,9 +1665,12 @@ class MainActivity : Activity() {
     private fun switchTo(id: Int) {
         if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
         val items = profiles()
-        val target = items.firstOrNull { it.optInt("id") == id } ?: return
         storeProfiles(items)
-        val e = prefs.edit().putInt("profile", id)
+        activate(items.firstOrNull { it.optInt("id") == id } ?: return)
+    }
+
+    private fun activate(target: JSONObject) {
+        val e = prefs.edit().putInt("profile", target.optInt("id"))
         connection.forEach { val v = target.optString(it); if (v == "") e.remove(it) else e.putString(it, v) }
         e.apply()
         val file = File(filesDir, listFile())
@@ -1692,53 +1683,112 @@ class MainActivity : Activity() {
         search.setText("")
         render()
         refreshMeta()
-        if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000L)
+        if (target.optString("source") != "file" &&
+            (!file.exists() || System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000L))
             updateList(!file.exists())
         toast("Etkin liste: ${target.optString("name")}")
     }
 
-    private fun activeName() = profiles().first { it.optInt("id") == active }.optString("name")
+    // Henüz bağlantısı ve listesi olmayan ilk kayıt varsa yeni liste onun yerine geçer.
+    private fun newId(): Int {
+        val current = profiles().first { it.optInt("id") == active }
+        if (current.optString("m3u") == "" && current.optString("server") == "" &&
+            !File(filesDir, listFile()).exists()) return active
+        val id = maxOf(prefs.getInt("lastProfile", 0), profiles().maxOf { it.optInt("id") }) + 1
+        prefs.edit().putInt("lastProfile", id).apply()
+        return id
+    }
+
+    private fun addToList(p: JSONObject) {
+        val items = profiles().filter { it.optInt("id") != p.optInt("id") }
+        storeProfiles(items + p)
+        activate(p)
+    }
+
+    private val rowColor get() = (if (light) 0xFFE4E4EA else 0xFF474955).toInt()
+
+    // Aşağı / yukarı ok ve onay işareti: ince çizgi.
+    private fun sign(vararg points: Float) = object : View(this) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = fg
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val path = android.graphics.Path()
+            path.moveTo(points[0] * width, points[1] * height)
+            for (i in 2 until points.size step 2) path.lineTo(points[i] * width, points[i + 1] * height)
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    // Listenin adresi; adres içindeki kullanıcı adı ve şifre gizlenir.
+    private fun address(p: JSONObject): String {
+        val text = when (p.optString("source")) {
+            "file" -> "Dosya: " + p.optString("file")
+            "xtream" -> p.optString("server")
+            else -> p.optString("m3u").ifEmpty { p.optString("server") }
+        }
+        return text.replace(Regex("(username|password|user|pass)=[^&]*"), "$1=***").ifEmpty { "Bağlantı yok" }
+    }
+
+    private fun fillRow(row: LinearLayout, p: JSONObject, color: Int, mark: View?) {
+        row.removeAllViews()
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(16), dp(10), dp(16), dp(10))
+        row.background = pressable(color)
+        val texts = column()
+        val name = label(p.optString("name"), 16f, fg)
+        val url = label(address(p), 12f, fg)
+        for (v in listOf(name, url)) {
+            v.setSingleLine()
+            v.ellipsize = TextUtils.TruncateAt.END
+            texts.addView(v)
+        }
+        url.setPadding(0, dp(4), 0, 0)
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(mark ?: View(this), LinearLayout.LayoutParams(dp(24), dp(24)).apply { leftMargin = dp(12) })
+    }
+
+    private fun fillSelector() {
+        val current = profiles().first { it.optInt("id") == active }
+        val open = picker.visibility == View.VISIBLE
+        val arrow = if (open) sign(0f, .65f, .5f, .3f, 1f, .65f) else sign(0f, .35f, .5f, .7f, 1f, .35f)
+        fillRow(selector, current, if (open) card else rowColor, arrow)
+        selector.setOnClickListener { if (picker.visibility == View.VISIBLE) closePicker() else openPicker() }
+    }
 
     private fun openPicker() {
         val box = column()
-        fun row(text: String, color: Int, action: () -> Unit) {
-            val v = label(text, 16f, color)
-            v.gravity = Gravity.CENTER_VERTICAL
-            v.setSingleLine()
-            v.setPadding(dp(24), 0, dp(24), 0)
-            v.background = pressable(card)
-            v.setOnClickListener { closePicker(); action() }
-            box.addView(v, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(1) })
-        }
-        val items = profiles()
-        for (p in items) {
+        box.setOnClickListener { closePicker() }
+        for (p in profiles()) {
             val id = p.optInt("id")
-            row((if (id == active) "●  " else "○  ") + p.optString("name"), if (id == active) accent else fg) {
-                if (id != active) switchTo(id)
-            }
+            val row = LinearLayout(this)
+            fillRow(row, p, rowColor, if (id == active) sign(0f, .55f, .35f, .85f, 1f, .2f) else null)
+            row.setOnClickListener { closePicker(); if (id != active) switchTo(id) }
+            row.setOnLongClickListener { closePicker(); editProfile(p); true }
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
         }
-        row("+  Liste ekle / düzenle", dim) { showProfiles() }
         picker.removeAllViews()
         picker.addView(box)
-        // Çok liste varsa kutu kaydırılır.
-        picker.layoutParams.height = if (items.size > 5) dp(49 * 6) else -2
         picker.visibility = View.VISIBLE
-        picker.alpha = 0f
-        picker.translationY = -dp(24).toFloat()
-        picker.animate().alpha(1f).translationY(0f).setDuration(180).start()
-        selector.text = activeName() + "  ▲"
+        picker.scrollTo(0, 0)
+        box.translationY = -dp(40).toFloat()
+        box.alpha = 0f
+        box.animate().translationY(0f).alpha(1f).setDuration(200).start()
+        fillSelector()
     }
 
     private fun closePicker() {
         picker.visibility = View.GONE
-        selector.text = activeName() + "  ▼"
+        fillSelector()
     }
 
     private fun showProfiles() {
         val items = profiles()
         storeProfiles(items)
         val names = items.map { (if (it.optInt("id") == active) "●  " else "○  ") + it.optString("name") } +
-            listOf("+ Yeni M3U listesi", "+ Yeni Xtream hesabı")
+            listOf("+ Yeni M3U linki", "+ Yeni Xtream hesabı")
         AlertDialog.Builder(this).setTitle("Listelerim").setItems(names.toTypedArray()) { _, i ->
             when (i) {
                 items.size -> addProfile(false)
@@ -1750,8 +1800,11 @@ class MainActivity : Activity() {
 
     private fun editProfile(p: JSONObject) {
         val id = p.optInt("id")
+        val file = p.optString("source") == "file"
+        val choices = if (file) arrayOf("Bu listeye geç", "Adını değiştir", "Sil")
+            else arrayOf("Bu listeye geç", "Adını değiştir", "Sil", "Bağlantıyı düzenle")
         AlertDialog.Builder(this).setTitle(p.optString("name"))
-            .setItems(arrayOf("Bu listeye geç", "Adını değiştir", "Sil")) { _, i ->
+            .setItems(choices) { _, i ->
                 when (i) {
                     0 -> if (id != active) switchTo(id)
                     1 -> {
@@ -1763,7 +1816,8 @@ class MainActivity : Activity() {
                             render()
                         }
                     }
-                    else -> confirmDelete(id, p.optString("name"))
+                    2 -> confirmDelete(id, p.optString("name"))
+                    else -> editConnection(p)
                 }
             }.show()
     }
@@ -1785,98 +1839,75 @@ class MainActivity : Activity() {
 
     private fun addProfile(xtream: Boolean) {
         if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
-        val keys = if (xtream) listOf("new_name", "new_server", "new_user", "new_pass") else listOf("new_name", "new_m3u")
+        askConnection(if (xtream) "Yeni Xtream hesabı" else "Yeni M3U linki", xtream, JSONObject(), "EKLE") { p ->
+            val id = newId()
+            if (p.optString("name") == "") p.put("name", "Liste ${profiles().size + 1}")
+            addToList(p.put("id", id))
+        }
+    }
+
+    // Ad ve bağlantı bilgileri; düzenlerken eski değerler hazır gelir.
+    private fun askConnection(title: String, xtream: Boolean, old: JSONObject, ok: String, done: (JSONObject) -> Unit) {
+        val fields = if (xtream) listOf("name", "server", "user", "pass") else listOf("name", "m3u")
+        val keys = fields.map { "new_$it" }
         val hints = if (xtream) listOf("Liste adı", "Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre")
             else listOf("Liste adı", "http://...")
-        fun clear() = prefs.edit().apply { keys.forEach { remove(it) } }.apply()
-        clear()
-        ask(if (xtream) "Yeni Xtream hesabı" else "Yeni M3U listesi", hints, keys, "EKLE") { v ->
-            clear()
+        prefs.edit().apply { fields.forEach { putString("new_$it", old.optString(it)) } }.apply()
+        ask(title, hints, keys, ok) { v ->
+            prefs.edit().apply { keys.forEach { remove(it) } }.apply()
             if (v.drop(1).any { it == "" }) return@ask toast("Boş alan bırakma")
-            val items = profiles()
-            val id = maxOf(prefs.getInt("lastProfile", 0), items.maxOf { it.optInt("id") }) + 1
-            val p = JSONObject().put("id", id).put("name", v[0].ifEmpty { "Liste ${items.size + 1}" })
-                .put("source", if (xtream) "xtream" else "m3u")
-            if (xtream) p.put("server", v[1]).put("user", v[2]).put("pass", v[3]) else p.put("m3u", v[1])
-            prefs.edit().putInt("lastProfile", id).apply()
-            storeProfiles(items + p)
-            switchTo(id)                 // dosyası olmadığı için hemen indirilir
+            val p = JSONObject().put("source", if (xtream) "xtream" else "m3u")
+            fields.forEachIndexed { i, k -> p.put(k, v[i]) }
+            done(p)
+        }
+    }
+
+    private fun editConnection(old: JSONObject) {
+        if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
+        val xtream = old.optString("source") == "xtream" ||
+            old.optString("m3u") == "" && old.optString("server") != ""
+        askConnection("Listeyi düzenle", xtream, old, "KAYDET") { p ->
+            val id = old.optInt("id")
+            p.put("id", id)
+            if (p.optString("name") == "") p.put("name", old.optString("name"))
+            val changed = listOf("m3u", "server", "user", "pass").any { p.optString(it) != old.optString(it) }
+            if (changed) File(filesDir, listFile(id)).delete()      // yeni adresten tekrar indirilir
+            val items = profiles().map { if (it.optInt("id") == id) p else it }
+            storeProfiles(items)
+            if (id != active) return@askConnection
+            if (changed) activate(p) else {
+                connection.forEach { prefs.edit().putString(it, p.optString(it)).apply() }
+                render()
+            }
+        }
+    }
+
+    // M3U dosyası da adı olan ayrı bir liste olarak eklenir.
+    private fun addFile(uri: Uri, fileName: String) {
+        prefs.edit().putString("new_name", fileName.substringBeforeLast('.')).apply()
+        ask("M3U dosyasına isim ver", listOf("Liste adı"), listOf("new_name"), "EKLE") { v ->
+            prefs.edit().remove("new_name").apply()
+            if (updating || busy > 0) return@ask toast("Önce süren yüklemenin bitmesini bekle")
+            val id = newId()
+            busy++
+            toast("Yükleniyor...")
+            thread {
+                val result = runCatching {
+                    val text = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                    require(parse(text).isNotEmpty())
+                    File(filesDir, listFile(id)).writeText(text)
+                }
+                runOnUiThread {
+                    busy--
+                    if (result.isFailure) toast("Dosyada oynatılacak bağlantı bulunamadı")
+                    else addToList(JSONObject().put("id", id).put("source", "file").put("file", fileName)
+                        .put("name", v[0].ifEmpty { fileName }))
+                }
+            }
         }
     }
 
     private var busy = 0
-
-    // ---- Uygulama güncellemesi ----
-    private var checking = false
-    private val apk get() = File(File(cacheDir, "update").apply { mkdirs() }, "TurKViD.apk")
-
-    @Suppress("DEPRECATION")
-    private fun installedVersion() = packageManager.getPackageInfo(packageName, 0)
-
-    // İndirilmiş dosya bu uygulamanın daha yeni bir sürümüyse bilgisini döndürür.
-    @Suppress("DEPRECATION")
-    private fun newer() = apk.takeIf { it.exists() }
-        ?.let { packageManager.getPackageArchiveInfo(it.path, 0) }
-        ?.takeIf { it.packageName == packageName && it.versionCode > installedVersion().versionCode }
-
-    private fun open(url: String, range: Boolean): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", UA)
-        if (range) c.setRequestProperty("Range", "bytes=0-0")
-        c.connectTimeout = 15000
-        c.readTimeout = 60000
-        return c
-    }
-
-    // Linkteki dosya değişmediyse tekrar indirilmez (boyut ve tarih karşılaştırılır).
-    private fun checkUpdate(manual: Boolean) {
-        if (checking) return
-        checking = true
-        if (manual) toast("Güncelleme kontrol ediliyor...")
-        thread {
-            val result = runCatching {
-                val probe = open(UPDATE_URL, true)
-                require(probe.responseCode < 400)
-                val size = probe.getHeaderField("Content-Range")?.substringAfter('/') ?: probe.contentLength.toString()
-                val mark = "$size|${probe.lastModified}"
-                probe.disconnect()
-                if (mark != prefs.getString("apkMark", "") || !apk.exists()) {
-                    val part = File(apk.path + ".part")
-                    val c = open(UPDATE_URL, false)
-                    c.inputStream.use { input -> part.outputStream().use { input.copyTo(it) } }
-                    // APK bir zip dosyasıdır; "PK" ile başlamıyorsa link sayfa döndürmüştür.
-                    require(part.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code })
-                    apk.delete()
-                    require(part.renameTo(apk))
-                    prefs.edit().putString("apkMark", mark).apply()
-                }
-                newer()
-            }
-            runOnUiThread {
-                checking = false
-                val found = result.getOrNull()
-                if (isFinishing) return@runOnUiThread
-                if (found != null) offerUpdate(found.versionName ?: "")
-                else if (manual) toast(if (result.isSuccess) "Uygulama güncel"
-                    else "Güncelleme alınamadı: bağlantıyı kontrol et")
-            }
-        }
-    }
-
-    private fun offerUpdate(version: String) {
-        AlertDialog.Builder(this).setTitle("Yeni sürüm var")
-            .setMessage("Kurulu sürüm: ${installedVersion().versionName}\nYeni sürüm: $version")
-            .setPositiveButton("KUR") { _, _ -> install() }
-            .setNegativeButton("SONRA", null).show()
-    }
-
-    private fun install() {
-        val uri = Uri.parse("content://$packageName.update/TurKViD.apk")
-        runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }.onFailure { toast("Kurulum ekranı açılamadı") }
-    }
 
     private fun background(job: () -> Unit) {
         toast("Yükleniyor...")
@@ -1950,8 +1981,7 @@ class MainActivity : Activity() {
             ?.use { if (it.moveToFirst()) name = it.getString(0) }
         val type = contentResolver.getType(uri) ?: ""
         if (name.lowercase().endsWith(".m3u") || name.lowercase().endsWith(".m3u8") || type.contains("mpegurl")) {
-            prefs.edit().putString("source", "file").apply()
-            background { apply(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
+            addFile(uri, name)
             return
         }
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
