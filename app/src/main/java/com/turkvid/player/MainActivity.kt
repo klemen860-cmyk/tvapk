@@ -110,7 +110,9 @@ class MainActivity : Activity() {
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
-    private var spot = 0                      // diziden geri dönünce listedeki yer
+    private var homeSpot = 0 to 0             // geri dönünce listede kalınan yerler
+    private var seriesSpot = 0 to 0
+    private var playSpot = 0 to 0
     private lateinit var find: View
     private lateinit var gear: View
     private lateinit var dots: View
@@ -629,6 +631,8 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun spot() = grid.firstVisiblePosition to (grid.getChildAt(0)?.top ?: 0)
+
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private val light get() = prefs.getBoolean("light", false)
     private val bg get() = (if (light) 0xFFF2F2F5 else 0xFF1E1E26).toInt()
@@ -1090,7 +1094,7 @@ class MainActivity : Activity() {
         val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
         fun open(list: List<Ch>) {
             allEps = found.sortedWith(compareBy({ episodeOf(it.name)?.season ?: 1 }, { episodeOf(it.name)?.number ?: 0 }))
-            if (eps == null) spot = grid.firstVisiblePosition
+            if (eps == null) seriesSpot = spot()
             series = show
             eps = list
             render()
@@ -1183,18 +1187,23 @@ class MainActivity : Activity() {
     private fun tap(c: Ch?) {
         when {
             c == null -> return
-            c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
+            c.url == "" -> { homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
             group == RESUME && eps == null -> openResume(c)
             c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
-            else -> play(c, rows.filterNotNull().filter { it.url != "" && !isShow(it) })
+            else -> {
+                val from = rows.filterNotNull().filter { it.url != "" && !isShow(it) }
+                askResume(c) { play(c, from) }
+            }
         }
     }
 
     // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
     private fun goBack() {
+        var target: Pair<Int, Int>? = null
         if (view.visibility == View.VISIBLE) {
             closeSheet()
+            target = playSpot
             save(player.currentMediaItem, player.currentPosition)
             player.stop()
             player.clearMediaItems()
@@ -1203,15 +1212,12 @@ class MainActivity : Activity() {
             infoUrl = null
             if (full) setFull(false)
             requestedOrientation = -1
-        } else if (eps != null) {
-            eps = null
-            render()
-            grid.setSelection(spot)
-        }
+        } else if (eps != null) { eps = null; target = seriesSpot }
         else if (search.text.isNotEmpty()) search.setText("")
-        else group = null
+        else { group = null; target = homeSpot }
         render()
         slide(-1)
+        target?.let { (index, top) -> grid.post { grid.setSelectionFromTop(index, top) } }
     }
 
     private fun showPlaying(url: String?) {
@@ -1372,6 +1378,7 @@ class MainActivity : Activity() {
 
     private fun play(c: Ch, from: List<Ch>) {
         save(player.currentMediaItem, player.currentPosition)
+        if (view.visibility != View.VISIBLE) playSpot = spot()
         lineup = from
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
@@ -1560,7 +1567,20 @@ class MainActivity : Activity() {
     private fun resumeItems() = resume.filter { it.list == active && kind(it.ch) == tab }.map { it.ch }
 
     // Bölümse dizinin diğer bölümleri de sıraya alınır; sonraki bölüme geçilebilsin.
-    private fun openResume(c: Ch) {
+    private fun openResume(c: Ch): Unit = askResume(c) { continueWith(c) }
+
+    // Yarım kalmış film / bölüm seçilince nereden başlanacağını sorar.
+    private fun askResume(c: Ch, start: () -> Unit) {
+        val pos = prefs.getLong("pos:" + c.url, 0)
+        if (kind(c) == 3 || pos <= 10_000 || c.url == player.currentMediaItem?.mediaId) return start()
+        val choices = arrayOf("Kaldığı yerden devam et  (${clock(pos)})", "Baştan başla")
+        AlertDialog.Builder(this).setTitle(c.name).setItems(choices) { _, i ->
+            if (i == 1) prefs.edit().remove("pos:" + c.url).apply()
+            start()
+        }.show()
+    }
+
+    private fun continueWith(c: Ch) {
         if (kind(c) != 2) return play(c, resumeItems())
         fun start(all: List<Ch>) {
             val here = all.firstOrNull { it.url == c.url }
