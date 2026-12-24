@@ -117,6 +117,8 @@ class MainActivity : Activity() {
     private lateinit var grid: GridView
     private lateinit var header: LinearLayout
     private lateinit var tabs: LinearLayout
+    private lateinit var selector: TextView
+    private lateinit var picker: ScrollView
     private lateinit var title: TextView
     private lateinit var brand: ImageView
     private lateinit var back: TextView
@@ -244,6 +246,17 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         panel.addView(search)
+        // Liste seçici: sekmelerin üstünde, aşağı doğru açılır.
+        selector = label("", 16f, fg)
+        selector.gravity = Gravity.CENTER
+        selector.setSingleLine()
+        selector.setPadding(dp(16), dp(12), dp(16), dp(12))
+        selector.background = pressable(card)
+        selector.setOnClickListener { if (picker.visibility == View.VISIBLE) closePicker() else openPicker() }
+        panel.addView(selector, LinearLayout.LayoutParams(-1, -2))
+        picker = ScrollView(this)
+        picker.visibility = View.GONE
+        panel.addView(picker, LinearLayout.LayoutParams(-1, -2))
         tabs = LinearLayout(this)
         panel.addView(tabs)
         count = label("", 14f, dim)
@@ -1174,6 +1187,9 @@ class MainActivity : Activity() {
         title.textSize = if (home && !page) 18f else 22f
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
+        selector.visibility = tabs.visibility
+        if (tabs.visibility != View.VISIBLE) picker.visibility = View.GONE
+        selector.text = activeName() + if (picker.visibility == View.VISIBLE) "  ▲" else "  ▼"
         find.visibility = if (page) View.GONE else View.VISIBLE
         gear.visibility = if (home && !page) View.VISIBLE else View.GONE
         dots.visibility = if (!page) View.VISIBLE else View.GONE
@@ -1681,6 +1697,43 @@ class MainActivity : Activity() {
         toast("Etkin liste: ${target.optString("name")}")
     }
 
+    private fun activeName() = profiles().first { it.optInt("id") == active }.optString("name")
+
+    private fun openPicker() {
+        val box = column()
+        fun row(text: String, color: Int, action: () -> Unit) {
+            val v = label(text, 16f, color)
+            v.gravity = Gravity.CENTER_VERTICAL
+            v.setSingleLine()
+            v.setPadding(dp(24), 0, dp(24), 0)
+            v.background = pressable(card)
+            v.setOnClickListener { closePicker(); action() }
+            box.addView(v, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(1) })
+        }
+        val items = profiles()
+        for (p in items) {
+            val id = p.optInt("id")
+            row((if (id == active) "●  " else "○  ") + p.optString("name"), if (id == active) accent else fg) {
+                if (id != active) switchTo(id)
+            }
+        }
+        row("+  Liste ekle / düzenle", dim) { showProfiles() }
+        picker.removeAllViews()
+        picker.addView(box)
+        // Çok liste varsa kutu kaydırılır.
+        picker.layoutParams.height = if (items.size > 5) dp(49 * 6) else -2
+        picker.visibility = View.VISIBLE
+        picker.alpha = 0f
+        picker.translationY = -dp(24).toFloat()
+        picker.animate().alpha(1f).translationY(0f).setDuration(180).start()
+        selector.text = activeName() + "  ▲"
+    }
+
+    private fun closePicker() {
+        picker.visibility = View.GONE
+        selector.text = activeName() + "  ▼"
+    }
+
     private fun showProfiles() {
         val items = profiles()
         storeProfiles(items)
@@ -1707,6 +1760,7 @@ class MainActivity : Activity() {
                             val items = profiles()
                             if (v[0] != "") items.firstOrNull { it.optInt("id") == id }?.put("name", v[0])
                             storeProfiles(items)
+                            render()
                         }
                     }
                     else -> confirmDelete(id, p.optString("name"))
@@ -1944,6 +1998,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             sheet != null -> closeSheet()
+            picker.visibility == View.VISIBLE -> closePicker()
             full -> fullscreen(false)
             view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
             else -> super.onBackPressed()
