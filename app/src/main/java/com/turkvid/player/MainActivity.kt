@@ -36,6 +36,8 @@ import kotlin.concurrent.thread
 data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null)
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+// Güncelleme: bu linkteki APK'nın sürümü kuruludan yeniyse kurulması önerilir.
+const val UPDATE_URL = "https://drive.google.com/uc?export=download&id=12QTxCA1La3JBqHDv0dNYWKUU1Wf9XRi7&confirm=t"
 const val LOCAL = "YEREL DOSYALAR"
 const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
@@ -110,7 +112,9 @@ class MainActivity : Activity() {
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
-    private var spot = 0                      // diziden geri dönünce listedeki yer
+    private var homeSpot = 0 to 0             // geri dönünce listede kalınan yerler
+    private var seriesSpot = 0 to 0
+    private var playSpot = 0 to 0
     private lateinit var find: View
     private lateinit var gear: View
     private lateinit var dots: View
@@ -148,6 +152,7 @@ class MainActivity : Activity() {
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else o.positionMs)
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                failure.visibility = View.GONE
                 useHeaders(item?.mediaId)
                 showPlaying(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
@@ -160,6 +165,7 @@ class MainActivity : Activity() {
                 updateControls()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) failure.visibility = View.GONE
                 if (state == Player.STATE_ENDED) {
                     val url = player.currentMediaItem?.mediaId
                     seen(url, true)
@@ -171,7 +177,7 @@ class MainActivity : Activity() {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
             override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
-            override fun onPlayerError(error: PlaybackException) = retry(error)
+            override fun onPlayerError(error: PlaybackException) = retry()
         })
 
         view = PlayerView(this)
@@ -271,6 +277,7 @@ class MainActivity : Activity() {
         }
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
+        if (old == null) checkUpdate(false)
     }
 
     private val yellow = 0xFFE6D435.toInt()
@@ -306,6 +313,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var hint: TextView
+    private lateinit var failure: TextView
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
     private val hideHint = Runnable { hint.visibility = View.GONE }
 
@@ -520,6 +528,10 @@ class MainActivity : Activity() {
         hint.gravity = Gravity.CENTER
         hint.maxLines = 2
         view.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        failure = label("Oynatılamadı", 18f, 0xFFFFFFFF.toInt())
+        failure.gravity = Gravity.CENTER
+        failure.visibility = View.GONE
+        view.addView(failure, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         layoutControls()
         controls.post(tick)
     }
@@ -621,6 +633,8 @@ class MainActivity : Activity() {
                 d.dismiss()
             }.show()
     }
+
+    private fun spot() = grid.firstVisiblePosition to (grid.getChildAt(0)?.top ?: 0)
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private val light get() = prefs.getBoolean("light", false)
@@ -965,9 +979,10 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı", "Listelerim (birden fazla liste)")
+        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı", "Listelerim (birden fazla liste)",
+            "Güncellemeyi kontrol et (sürüm ${installedVersion().versionName})")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
-            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); 4 -> askTmdb(); else -> showProfiles() }
+            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); 4 -> askTmdb(); 5 -> showProfiles(); else -> checkUpdate(true) }
         }.show()
     }
 
@@ -1083,7 +1098,7 @@ class MainActivity : Activity() {
         val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
         fun open(list: List<Ch>) {
             allEps = found.sortedWith(compareBy({ episodeOf(it.name)?.season ?: 1 }, { episodeOf(it.name)?.number ?: 0 }))
-            if (eps == null) spot = grid.firstVisiblePosition
+            if (eps == null) seriesSpot = spot()
             series = show
             eps = list
             render()
@@ -1176,18 +1191,23 @@ class MainActivity : Activity() {
     private fun tap(c: Ch?) {
         when {
             c == null -> return
-            c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
+            c.url == "" -> { homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
             group == RESUME && eps == null -> openResume(c)
             c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
-            else -> play(c, rows.filterNotNull().filter { it.url != "" && !isShow(it) })
+            else -> {
+                val from = rows.filterNotNull().filter { it.url != "" && !isShow(it) }
+                askResume(c) { play(c, from) }
+            }
         }
     }
 
     // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
     private fun goBack() {
+        var target: Pair<Int, Int>? = null
         if (view.visibility == View.VISIBLE) {
             closeSheet()
+            target = playSpot
             save(player.currentMediaItem, player.currentPosition)
             player.stop()
             player.clearMediaItems()
@@ -1196,15 +1216,12 @@ class MainActivity : Activity() {
             infoUrl = null
             if (full) setFull(false)
             requestedOrientation = -1
-        } else if (eps != null) {
-            eps = null
-            render()
-            grid.setSelection(spot)
-        }
+        } else if (eps != null) { eps = null; target = seriesSpot }
         else if (search.text.isNotEmpty()) search.setText("")
-        else group = null
+        else { group = null; target = homeSpot }
         render()
         slide(-1)
+        target?.let { (index, top) -> grid.post { grid.setSelectionFromTop(index, top) } }
     }
 
     private fun showPlaying(url: String?) {
@@ -1343,7 +1360,7 @@ class MainActivity : Activity() {
     }
 
     // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
-    private fun retry(error: PlaybackException) {
+    private fun retry() {
         val item = player.currentMediaItem ?: return
         val done = tried.getOrPut(item.mediaId) { mutableSetOf() }
         val next = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
@@ -1356,65 +1373,32 @@ class MainActivity : Activity() {
             items[index] = item.buildUpon().setMimeType(next).build()
             player.setMediaItems(items, index, pos)
             player.prepare()
-            player.play()
         } else {
-            val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            diagnose(item.mediaId, if (http != null) "HTTP $http" else error.errorCodeName)
-        }
-    }
-
-    // Sunucunun gerçekte ne gönderdiğini göster (kullanıcı adı ve şifre gizlenir).
-    private fun diagnose(url: String, error: String) {
-        val sent = headers
-        thread {
-            var info = runCatching {
-                var next = URL(url)
-                var c: HttpURLConnection
-                var code: Int
-                var hops = 0
-                while (true) {
-                    c = next.openConnection() as HttpURLConnection
-                    sent.forEach { c.setRequestProperty(it.key, it.value) }
-                    c.connectTimeout = 15000
-                    c.readTimeout = 15000
-                    code = c.responseCode
-                    val to = c.getHeaderField("Location")
-                    if (code !in 300..399 || to == null || hops++ >= 5) break
-                    next = URL(next, to)
-                }
-                val buf = ByteArray(200)
-                val stream = if (code < 400) c.inputStream else c.errorStream
-                val n = stream?.use { it.read(buf) } ?: 0
-                "HTTP $code\nTür: ${c.contentType}\nSon adres: ${c.url}\n\nİlk veri:\n" +
-                    String(buf, 0, maxOf(0, n), Charsets.ISO_8859_1)
-            }.getOrElse { "Bağlantı kurulamadı: ${it.javaClass.simpleName} ${it.message}" }
-            for (key in listOf("user", "pass")) {
-                val secret = prefs.getString(key, "")!!
-                if (secret != "") info = info.replace("/$secret/", "/***/").replace("=$secret", "=***")
-            }
-            runOnUiThread {
-                if (!isFinishing) AlertDialog.Builder(this).setTitle("Oynatılamadı")
-                    .setMessage("$error\n\n$info").setPositiveButton("TAMAM", null).show()
-            }
+            controls.visibility = View.GONE
+            failure.visibility = View.VISIBLE          // pencere açılmaz, yazı video alanında görünür
         }
     }
 
     private fun play(c: Ch, from: List<Ch>) {
         save(player.currentMediaItem, player.currentPosition)
+        if (view.visibility != View.VISIBLE) playSpot = spot()
         lineup = from
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
+        failure.visibility = View.GONE
         useHeaders(c.url)
         val items = queue.map { media(it.url) }
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
+        if (askFor == c.url) player.pause() else player.play()     // soru cevaplanana kadar bekler
         player.prepare()
-        player.play()
         view.visibility = View.VISIBLE
         showControls()
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString(recentName, (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
+        if (askFor == c.url) resumeDialog(c)
+        askFor = null
     }
 
     private fun save(item: MediaItem?, pos: Long) {
@@ -1588,7 +1572,32 @@ class MainActivity : Activity() {
     private fun resumeItems() = resume.filter { it.list == active && kind(it.ch) == tab }.map { it.ch }
 
     // Bölümse dizinin diğer bölümleri de sıraya alınır; sonraki bölüme geçilebilsin.
-    private fun openResume(c: Ch) {
+    private fun openResume(c: Ch): Unit = askResume(c) { continueWith(c) }
+
+    // Yarım kalmış film / bölüm seçilince oynatıcı açıldıktan sonra sorulur.
+    private var askFor: String? = null
+
+    private fun askResume(c: Ch, start: () -> Unit) {
+        val half = kind(c) != 3 && prefs.getLong("pos:" + c.url, 0) > 10_000 &&
+            c.url != player.currentMediaItem?.mediaId
+        askFor = if (half) c.url else null
+        start()
+    }
+
+    private fun resumeDialog(c: Ch) {
+        val dialog = AlertDialog.Builder(this).setTitle(c.name)
+            .setItems(arrayOf("Kaldığı Yerden Devam Et", "Baştan Başla")) { _, i ->
+                if (i == 1) {
+                    prefs.edit().remove("pos:" + c.url).apply()
+                    player.seekTo(0)
+                }
+                player.play()
+            }.setOnCancelListener { player.play() }.create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.show()
+    }
+
+    private fun continueWith(c: Ch) {
         if (kind(c) != 2) return play(c, resumeItems())
         fun start(all: List<Ch>) {
             val here = all.firstOrNull { it.url == c.url }
@@ -1724,6 +1733,78 @@ class MainActivity : Activity() {
     }
 
     private var busy = 0
+
+    // ---- Uygulama güncellemesi ----
+    private var checking = false
+    private val apk get() = File(File(cacheDir, "update").apply { mkdirs() }, "TurKViD.apk")
+
+    @Suppress("DEPRECATION")
+    private fun installedVersion() = packageManager.getPackageInfo(packageName, 0)
+
+    // İndirilmiş dosya bu uygulamanın daha yeni bir sürümüyse bilgisini döndürür.
+    @Suppress("DEPRECATION")
+    private fun newer() = apk.takeIf { it.exists() }
+        ?.let { packageManager.getPackageArchiveInfo(it.path, 0) }
+        ?.takeIf { it.packageName == packageName && it.versionCode > installedVersion().versionCode }
+
+    private fun open(url: String, range: Boolean): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", UA)
+        if (range) c.setRequestProperty("Range", "bytes=0-0")
+        c.connectTimeout = 15000
+        c.readTimeout = 60000
+        return c
+    }
+
+    // Linkteki dosya değişmediyse tekrar indirilmez (boyut ve tarih karşılaştırılır).
+    private fun checkUpdate(manual: Boolean) {
+        if (checking) return
+        checking = true
+        if (manual) toast("Güncelleme kontrol ediliyor...")
+        thread {
+            val result = runCatching {
+                val probe = open(UPDATE_URL, true)
+                require(probe.responseCode < 400)
+                val size = probe.getHeaderField("Content-Range")?.substringAfter('/') ?: probe.contentLength.toString()
+                val mark = "$size|${probe.lastModified}"
+                probe.disconnect()
+                if (mark != prefs.getString("apkMark", "") || !apk.exists()) {
+                    val part = File(apk.path + ".part")
+                    val c = open(UPDATE_URL, false)
+                    c.inputStream.use { input -> part.outputStream().use { input.copyTo(it) } }
+                    // APK bir zip dosyasıdır; "PK" ile başlamıyorsa link sayfa döndürmüştür.
+                    require(part.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code })
+                    apk.delete()
+                    require(part.renameTo(apk))
+                    prefs.edit().putString("apkMark", mark).apply()
+                }
+                newer()
+            }
+            runOnUiThread {
+                checking = false
+                val found = result.getOrNull()
+                if (isFinishing) return@runOnUiThread
+                if (found != null) offerUpdate(found.versionName ?: "")
+                else if (manual) toast(if (result.isSuccess) "Uygulama güncel"
+                    else "Güncelleme alınamadı: bağlantıyı kontrol et")
+            }
+        }
+    }
+
+    private fun offerUpdate(version: String) {
+        AlertDialog.Builder(this).setTitle("Yeni sürüm var")
+            .setMessage("Kurulu sürüm: ${installedVersion().versionName}\nYeni sürüm: $version")
+            .setPositiveButton("KUR") { _, _ -> install() }
+            .setNegativeButton("SONRA", null).show()
+    }
+
+    private fun install() {
+        val uri = Uri.parse("content://$packageName.update/TurKViD.apk")
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.onFailure { toast("Kurulum ekranı açılamadı") }
+    }
 
     private fun background(job: () -> Unit) {
         toast("Yükleniyor...")
