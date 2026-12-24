@@ -11,6 +11,9 @@ import android.graphics.drawable.ColorDrawable
 import android.util.LruCache
 import java.util.concurrent.Executors
 import android.net.Uri
+import android.graphics.drawable.StateListDrawable
+import android.provider.Settings
+import androidx.media3.ui.AspectRatioFrameLayout
 import android.os.*
 import android.provider.OpenableColumns
 import android.text.*
@@ -30,11 +33,13 @@ data class Ch(val name: String, val url: String, val group: String, val ua: Stri
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
+const val ALL = "Tümü"
+const val RECENT = "Son izlenen"
 const val FAVS = "★ FAVORİLER"
 
 class MainActivity : Activity() {
     companion object { private var pending: Pair<List<Ch>, Ch>? = null }   // tema değişince oynatmayı sürdür
-    private val images = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private val images = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val pool = Executors.newFixedThreadPool(4)
@@ -45,13 +50,28 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var count: TextView
     private lateinit var now: TextView
-    private lateinit var audioButton: TextView
-    private lateinit var list: ArrayAdapter<String>
+    private lateinit var audioButton: ImageView
+    private lateinit var list: BaseAdapter
+    private lateinit var grid: GridView
+    private lateinit var header: LinearLayout
+    private lateinit var tabs: LinearLayout
+    private lateinit var title: TextView
+    private lateinit var back: TextView
+    private var eps: List<Ch>? = null
+    private var series: Ch? = null
+    private lateinit var find: View
+    private lateinit var gear: View
+    private lateinit var dots: View
+    private lateinit var details: ScrollView
+    private lateinit var heart: ImageView
+    private var showInfo: Boolean? = null
+    private var infoUrl: String? = null
+    @Volatile private var meta = mapOf<String, Pair<Double, Long>>()
     private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
     private var all = listOf<Ch>()
     private var rows = listOf<Ch?>()          // null: geri satırı; url boş: kategori
     private var group: String? = null
-    private var tab = 0
+    private var tab = 3
     private var queue = listOf<Ch>()
     private var full = false
     @Volatile private var headers = mapOf("User-Agent" to UA)
@@ -89,6 +109,7 @@ class MainActivity : Activity() {
             override fun onTracksChanged(tracks: Tracks) {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
+            override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
             override fun onPlayerError(error: PlaybackException) = retry(error)
         })
 
@@ -97,68 +118,97 @@ class MainActivity : Activity() {
         view.setShowSubtitleButton(true)      // ses izi: oynatıcıdaki dişli menüsü
         view.keepScreenOn = true
         // "SES" düğmesi: oynatıcı çubuğunda altyazı (CC) düğmesinin yanında
-        audioButton = TextView(this)
-        audioButton.text = "SES"
-        audioButton.textSize = 14f
-        audioButton.setTypeface(null, 1)
-        audioButton.setTextColor(-1)
-        audioButton.gravity = Gravity.CENTER
+        audioButton = control(R.drawable.ic_note)
         audioButton.alpha = 0.4f
         audioButton.setOnClickListener { if (audioTracks().isNotEmpty()) chooseAudio() }
         val cc = view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)
         val controls = cc.parent as ViewGroup
         val size = (48 * resources.displayMetrics.density).toInt()
         controls.addView(audioButton, controls.indexOfChild(cc), LinearLayout.LayoutParams(size, size))
-        view.setFullscreenButtonClickListener { fullscreen(it) }
+        heart = control(R.drawable.ic_heart)
+        heart.setOnClickListener { toggleFav() }
+        val about = control(R.drawable.ic_info)
+        about.setOnClickListener { showInfo = details.visibility != View.VISIBLE; render() }
+        controls.addView(about, 0, LinearLayout.LayoutParams(size, size))
+        controls.addView(heart, 1, LinearLayout.LayoutParams(size, size))
+        view.setFullscreenButtonClickListener { fullscreen(!full) }
+        turns.enable()
+        val scale = control(android.R.drawable.ic_menu_crop)
+        scale.setOnClickListener { chooseScale() }
+        view.addView(scale, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { scale.visibility = it })
 
         val root = column()
-        panel = column()
-        root.addView(view, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels * 9 / 16))
-        root.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
-        panel.addView(buttons("M3U LİNK" to ::askM3u, "XTREAM" to ::askXtream, "DOSYA" to ::pickFile, "AÇIK / KOYU" to ::toggleTheme))
-        panel.addView(buttons("Hepsi" to { setTab(0) }, "Film" to { setTab(1) },
-            "Dizi" to { setTab(2) }, "Canlı" to { setTab(3) }))
-
-        now = TextView(this)
-        now.textSize = 16f
-        now.setTextColor(0xFF4DA3FF.toInt())
-        now.setPadding(24, 12, 24, 12)
-        now.visibility = View.GONE
-        panel.addView(now, 0)
-
-        // oynatılan satır: mavi zemin ve ▶
-        list = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, ArrayList<String>()) {
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val v = super.getView(position, convertView, parent) as TextView
-                val c = rows.getOrNull(position)
-                val on = c != null && c.url != "" && c.url == player.currentMediaItem?.mediaId
-                v.setBackgroundColor(if (on) 0x664DA3FF else 0)
-                if (c != null && c.url != "") {
-                    val mark = if (on) "▶  " else if (c.url in set("seen")) "✓  " else ""
-                    v.text = mark + c.name
-                }
-                poster(v, c?.takeIf { it.url != "" }?.logo)
-                return v
-            }
+        root.setBackgroundColor(bg)
+        header = LinearLayout(this)
+        header.gravity = Gravity.CENTER_VERTICAL
+        back = icon("←") { goBack() }
+        title = label("", 22f, fg)
+        title.setSingleLine()
+        title.setPadding(dp(16), 0, 0, 0)
+        header.addView(back)
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        find = control(R.drawable.ic_search).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            setPadding(dp(15), dp(15), dp(15), dp(15))
+            if (light) setColorFilter(fg)
         }
-        val lv = ListView(this)
-        lv.adapter = list
-        lv.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
-        lv.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
-        panel.addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
+        find.setOnClickListener {
+            val open = search.visibility != View.VISIBLE
+            search.visibility = if (open) View.VISIBLE else View.GONE
+            if (!open) search.setText("") else search.requestFocus()
+        }
+        gear = icon("⚙") { settings() }
+        dots = icon("⋮") { options(dots) }
+        header.addView(find)
+        header.addView(gear)
+        header.addView(dots)
+        root.addView(header, LinearLayout.LayoutParams(-1, dp(64)))
+        view.visibility = View.GONE
+        root.addView(view, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels * 9 / 16))
+        panel = column()
+        root.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        now = label("", 16f, accent)
+        now.setPadding(dp(16), dp(10), dp(16), dp(10))
+        now.visibility = View.GONE
+        panel.addView(now)
         search = EditText(this)
         search.hint = "Ara"
         search.setSingleLine()
+        search.visibility = View.GONE
         search.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) = render()
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         panel.addView(search)
-        count = TextView(this)
+        tabs = LinearLayout(this)
+        panel.addView(tabs)
+        count = label("", 14f, dim)
+        count.gravity = Gravity.CENTER
         panel.addView(count)
+
+        list = object : BaseAdapter() {
+            override fun getCount() = rows.size
+            override fun getItem(position: Int): Any = position
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = cell(rows[position]!!)
+        }
+        grid = GridView(this)
+        grid.horizontalSpacing = dp(10)
+        grid.verticalSpacing = dp(10)
+        grid.adapter = list
+        grid.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
+        grid.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
+        grid.selector = ColorDrawable(0)
+        panel.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        details = ScrollView(this)
+        details.visibility = View.GONE
+        panel.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        runCatching { readMeta() }
+        refreshMeta()
 
         runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
         render()
@@ -166,21 +216,264 @@ class MainActivity : Activity() {
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun buttons(vararg b: Pair<String, () -> Unit>) = LinearLayout(this).apply {
-        for ((text, action) in b) addView(Button(context).apply {
-            this.text = text
-            setOnClickListener { action() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+    private val light get() = prefs.getBoolean("light", false)
+    private val bg get() = (if (light) 0xFFF2F2F5 else 0xFF1E1E26).toInt()
+    private val card get() = (if (light) 0xFFFFFFFF else 0xFF33333C).toInt()
+    private val fg get() = (if (light) 0xFF17171C else 0xFFFFFFFF).toInt()
+    private val dim = 0xFF8E8E96.toInt()
+    private val accent get() = (if (light) 0xFFC8102E else 0xFFFF5260).toInt()
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun label(s: String, size: Float, color: Int) = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
     }
+    private fun icon(s: String, action: () -> Unit) = label(s, 24f, fg).apply {
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+        setOnClickListener { action() }
+    }
+
+    private val turns by lazy { object : OrientationEventListener(this) {
+        override fun onOrientationChanged(a: Int) {
+            val side = a in 75..105 || a in 255..285
+            val up = a in 0..15 || a in 345..359
+            if ((requestedOrientation == 6 && side) || (requestedOrientation == 1 && up)) requestedOrientation = -1
+        }
+    } }
+
+    private fun control(icon: Int) = ImageView(this).apply {
+        setImageResource(icon)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+    }
+
+    private fun mode() = if (view.visibility == View.VISIBLE || eps != null) 0
+        else prefs.getInt("view$tab", if (tab == 3) 0 else 3)
+
+    private fun options(anchor: View) {
+        val p = PopupMenu(this, anchor)
+        fun sub(id: Int, name: String, names: List<String>, selected: Int) {
+            val m = p.menu.addSubMenu(name)
+            names.forEachIndexed { i, n -> m.add(id, id + i, i, n) }
+            m.setGroupCheckable(id, true, true)
+            m.getItem(selected).isChecked = true
+        }
+        sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt("sort$tab", 0))
+        sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
+        p.setOnMenuItemClickListener {
+            if (it.itemId >= 200) prefs.edit().putInt("view$tab", it.itemId - 200).apply()
+            else if (it.itemId >= 100) prefs.edit().putInt("sort$tab", it.itemId - 100).apply()
+            if (it.itemId >= 100) render()
+            true
+        }
+        p.show()
+    }
+
+    private fun sorted(items: List<Ch>) = when (prefs.getInt("sort$tab", 0)) {
+        1 -> items.sortedBy { it.name.lowercase() }
+        2 -> items.sortedByDescending { it.name.lowercase() }
+        3 -> items.sortedByDescending { meta[key(it)]?.second ?: 0L }
+        4 -> items.sortedByDescending { meta[key(it)]?.first ?: 0.0 }
+        else -> items
+    }
+
+    private val movieId = Regex("/movie/.*/(\\d+)\\.")
+    private fun key(c: Ch) = if (c.url.startsWith("series:")) "s:" + c.url.substringAfter(':')
+        else movieId.find(c.url)?.let { "m:" + it.groupValues[1] }
+
+    private fun readMeta() {
+        meta = File(filesDir, "meta.txt").readLines().map { it.split("|") }
+            .associate { it[0] to (it[1].toDouble() to it[2].toLong()) }
+    }
+
+    // Puan ve eklenme tarihi M3U'da yok; Xtream API'den alınır.
+    private fun refreshMeta() {
+        if (prefs.getString("server", "") == "") return
+        thread { runCatching {
+            val out = StringBuilder()
+            for ((action, kind, id) in listOf(Triple("get_vod_streams", "m", "stream_id"), Triple("get_series", "s", "series_id"))) {
+                val a = JSONArray(api(action))
+                for (i in 0 until a.length()) {
+                    val o = a.getJSONObject(i)
+                    val date = o.optString("added").ifBlank { o.optString("last_modified") }
+                    out.append("$kind:${o.optString(id)}|${o.optString("rating").toDoubleOrNull() ?: 0.0}|${date.toLongOrNull() ?: 0L}\n")
+                }
+            }
+            File(filesDir, "meta.txt").writeText(out.toString())
+            readMeta()
+            runOnUiThread { render() }
+        } }
+    }
+
+    private fun favKey(url: String) = series?.url?.takeIf { eps != null } ?: url
+
+    private fun toggleFav() {
+        val url = player.currentMediaItem?.mediaId ?: return
+        val k = favKey(url)
+        val fav = set("fav")
+        prefs.edit().putStringSet("fav", if (k in fav) fav - k else fav + k).apply()
+        render()
+    }
+
+    private fun loadInfo(c: Ch) {
+        infoUrl = c.url
+        val target = series?.takeIf { eps != null } ?: c
+        fill(target, JSONObject())
+        val id = key(target) ?: return
+        thread { runCatching {
+            val action = if (id.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
+            val j = JSONObject(api(action + id.drop(2))).getJSONObject("info")
+            runOnUiThread { if (infoUrl == c.url) fill(target, j) }
+        } }
+    }
+
+    private fun fill(c: Ch, j: JSONObject) {
+        val frame = FrameLayout(this)
+        val pic = ImageView(this)
+        pic.alpha = 0.4f
+        poster(pic, c.logo)
+        if (c.logo != null) frame.addView(pic, FrameLayout.LayoutParams(dp(150), dp(220), Gravity.END).apply { setMargins(0, dp(16), dp(16), 0) })
+        val text = column()
+        text.setPadding(dp(20), dp(12), dp(20), dp(20))
+        fun add(head: String, vararg keys: String, fallback: String = "") {
+            val value = keys.map { j.optString(it) }.firstOrNull { it != "" && it != "null" } ?: fallback
+            if (value == "") return
+            text.addView(label(head, 16f, fg).apply { setTypeface(null, 1); setPadding(0, dp(12), 0, dp(4)) })
+            text.addView(label(value, 15f, fg))
+        }
+        add("Tür", "genre", fallback = c.group)
+        val score = j.optString("rating").toDoubleOrNull() ?: meta[key(c)]?.first ?: 0.0
+        if (score > 0) {
+            val full = Math.round(score / 2).toInt().coerceIn(0, 5)
+            text.addView(label("★".repeat(full) + "☆".repeat(5 - full) + "  ($score)", 22f, accent))
+        }
+        add("Açıklama", "plot", "description")
+        add("Yönetmen", "director")
+        add("Oyuncular", "cast", "actors")
+        add("Yayınlanma tarihi", "releasedate", "releaseDate", "release_date")
+        frame.addView(text)
+        details.removeAllViews()
+        details.addView(frame)
+    }
+
+    private var redrawing = false
+
+    private fun pressable(color: Int) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(0xFF9E1B2B.toInt()))
+        addState(intArrayOf(), ColorDrawable(color))
+        setExitFadeDuration(250)
+    }
+
+    private fun slide(dir: Int) {
+        grid.animate().cancel()
+        grid.alpha = 0f
+        grid.translationX = dir * dp(60).toFloat()
+        grid.animate().alpha(1f).translationX(0f).setDuration(180).start()
+    }
+
+    private fun chooseScale() {
+        val names = arrayOf("Sığdır", "Doldur", "Zoom", "Orijinal", "4:3", "16:9", "21:9")
+        AlertDialog.Builder(this).setTitle("Video ölçeklendirme")
+            .setSingleChoiceItems(names, prefs.getInt("scale", 0)) { d, i ->
+                prefs.edit().putInt("scale", i).apply()
+                applyScale()
+                d.dismiss()
+            }.show()
+    }
+
+    private fun applyScale() {
+        val frame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+        val mode = prefs.getInt("scale", 0)
+        val v = player.videoSize
+        val real = if (v.height > 0) v.width * v.pixelWidthHeightRatio / v.height else 16f / 9
+        frame.resizeMode = when (mode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        frame.setAspectRatio(when (mode) { 4 -> 4f / 3; 5 -> 16f / 9; 6 -> 21f / 9; else -> real })
+        val small = mode == 3 && v.width in 1..view.width && v.height in 1..view.height
+        frame.layoutParams = FrameLayout.LayoutParams(if (small) v.width else -1, if (small) v.height else -1, Gravity.CENTER)
+    }
+
+    private fun settings() {
+        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema")
+        AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
+            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); else -> toggleTheme() }
+        }.show()
+    }
+
+    // Kategori kutusu, kanal/bölüm satırı veya afiş.
+    private fun cell(c: Ch): View {
+        val on = c.url != "" && c.url == player.currentMediaItem?.mediaId
+        val box = LinearLayout(this)
+        box.background = pressable(card)
+        box.gravity = Gravity.CENTER_VERTICAL
+        box.setPadding(dp(12), dp(8), dp(12), dp(8))
+        var height = 76
+        val mark = if (on) "▶ " else if (c.url in set("seen")) "✓ " else ""
+        if (c.url == "") {
+            val name = label(c.name, 16f, if (c.group == FAVS) accent else fg)
+            name.maxLines = 2
+            box.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(label(c.logo ?: "", 12f, dim))
+        } else if (mode() != 0) {
+            val m = mode()
+            height = listOf(0, 180, 160, 290)[m]
+            box.orientation = LinearLayout.VERTICAL
+            box.setPadding(dp(6), dp(6), dp(6), dp(6))
+            val frame = FrameLayout(this)
+            val pic = ImageView(this)
+            pic.scaleType = if (m == 3 || tab != 3) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+            poster(pic, c.logo)
+            frame.addView(pic, FrameLayout.LayoutParams(-1, -1))
+            val score = meta[key(c)]?.first ?: 0.0
+            if (score > 0) {
+                val badge = label("★ $score", 13f, 0xFFFFEB3B.toInt())
+                badge.setBackgroundColor(0xAA222228.toInt())
+                badge.setPadding(dp(8), dp(4), dp(8), dp(4))
+                frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+            }
+            box.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+            val name = label(mark + c.name, if (m == 1) 12f else 14f, if (on) accent else fg)
+            name.gravity = Gravity.CENTER
+            name.setLines(2)
+            box.addView(name, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            val ep = if (eps != null) Regex("S(\\d+)E(\\d+)$").find(c.name) else null
+            if (ep == null) {
+                val pic = ImageView(this)
+                poster(pic, c.logo)
+                box.addView(pic, LinearLayout.LayoutParams(dp(60), dp(60)))
+            }
+            val texts = column()
+            texts.setPadding(dp(14), 0, 0, 0)
+            texts.addView(label(mark + (ep?.let { "Bölüm " + it.groupValues[2] } ?: c.name), 16f, if (on) accent else fg))
+            val sub = ep?.let { "Sezon " + it.groupValues[1] } ?: c.group
+            texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim))
+            box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        box.layoutParams = AbsListView.LayoutParams(-1, dp(height))
+        return box
+    }
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
     private fun set(key: String) = prefs.getStringSet(key, emptySet())!!
+
+    private val episodeName = Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE)
+    private var cached: List<Ch>? = null
+    private var byTab = mapOf<Int, List<Ch>>()
+    private fun itemsOf(t: Int): List<Ch> {
+        if (cached !== all) { byTab = all.groupBy { kind(it) }; cached = all }
+        return byTab[t].orEmpty() + locals().filter { kind(it) == t }
+    }
 
     private fun kind(c: Ch): Int {
         val g = c.group.uppercase()
         return when {
             c.url.contains("/live/") || g.contains("CANLI") -> 3
             c.url.contains("/series/") || c.url.startsWith("series:") ||
-                Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE).containsMatchIn(c.name) -> 2
+                episodeName.containsMatchIn(c.name) -> 2
             else -> 1
         }
     }
@@ -190,37 +483,90 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
-    private fun setTab(t: Int) { tab = t; group = null; render() }
+    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); slide(dir) }
+
+    private fun recent() = prefs.getString("recent", "")!!.split("\n").filter { it != "" }
 
     private fun render() {
         val q = search.text.toString().trim().lowercase()
-        val items = (all + locals()).filter { tab == 0 || kind(it) == tab }
+        val items = itemsOf(tab)
         val fav = set("fav")
+        val seasons = eps
+        val home = group == null && q == ""
         rows = when {
+            seasons != null -> seasons.filter { it.name.lowercase().contains(q) }
             q != "" -> items.filter { it.name.lowercase().contains(q) }
-            group == null -> (if (items.any { it.url in fav }) listOf(Ch(FAVS, "", FAVS)) else listOf()) +
-                items.map { it.group }.distinct().map { Ch(it, "", it) }
-            else -> listOf<Ch?>(null) + items.filter { if (group == FAVS) it.url in fav else it.group == group }
+            home -> {
+                fun tile(name: String, n: Int?) = Ch(name, "", name, logo = n?.toString())
+                listOf(tile(ALL, items.size), tile(RECENT, null), tile(FAVS, items.count { it.url in fav })) +
+                    items.groupingBy { it.group }.eachCount().map { tile(it.key, it.value) }
+            }
+            group == ALL -> items
+            group == RECENT -> { val byUrl = items.associateBy { it.url }; recent().mapNotNull { byUrl[it] } }
+            group == FAVS -> items.filter { it.url in fav }
+            else -> items.filter { it.group == group }
         }
-        list.clear()
-        list.addAll(rows.map { if (it == null) "‹ Geri" else if (it.url == "") "▸ ${it.name}" else it.name })
-        count.text = "Görünür girdiler: ${rows.count { it != null && it.url != "" }}"
+        val page = view.visibility == View.VISIBLE
+        if (!home && seasons == null) rows = sorted(rows.filterNotNull())
+        grid.numColumns = if (home) 2 else listOf(1, 3, 2, 2)[mode()]
+        val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
+        title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
+        back.visibility = if (home && !page) View.GONE else View.VISIBLE
+        tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
+        find.visibility = if (page) View.GONE else View.VISIBLE
+        gear.visibility = if (home && !page) View.VISIBLE else View.GONE
+        dots.visibility = if (!home && !page && seasons == null) View.VISIBLE else View.GONE
+        if (page) search.visibility = View.GONE
+        val wantInfo = page && (showInfo ?: (tab == 1 && seasons == null))
+        details.visibility = if (wantInfo) View.VISIBLE else View.GONE
+        grid.visibility = if (wantInfo) View.GONE else View.VISIBLE
+        if (page && current != null) {
+            val faved = favKey(current.url) in set("fav")
+            heart.setImageResource(if (faved) R.drawable.ic_heart_on else R.drawable.ic_heart)
+            if (infoUrl != current.url) loadInfo(current)
+        }
+        tabs.removeAllViews()
+        for ((name, t) in listOf("Kanallar" to 3, "Filmler" to 1, "Diziler" to 2)) {
+            val v = label(name, 16f, if (t == tab) accent else dim)
+            v.gravity = Gravity.CENTER
+            v.background = pressable(if (t == tab) card else bg)
+            v.setOnClickListener { setTab(t) }
+            tabs.addView(v, LinearLayout.LayoutParams(0, dp(56), 1f))
+        }
+        count.text = if (rows.isNotEmpty()) "" else if (all.isEmpty()) "⚙ simgesinden bir liste ekle" else "Burada henüz bir şey yok"
+        count.visibility = if (rows.isEmpty() && !page) View.VISIBLE else View.GONE
+        list.notifyDataSetChanged()
     }
 
     private fun tap(c: Ch?) {
         when {
-            c == null -> { group = null; render() }
-            c.url == "" -> { group = c.group; render() }
+            c == null -> return
+            c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
             else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
         }
     }
 
+    // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
+    private fun goBack() {
+        if (view.visibility == View.VISIBLE) {
+            save(player.currentMediaItem, player.currentPosition)
+            player.stop()
+            player.clearMediaItems()
+            view.visibility = View.GONE
+            showInfo = null
+            infoUrl = null
+            if (full) setFull(false)
+            requestedOrientation = -1
+        } else if (eps != null) eps = null
+        else if (search.text.isNotEmpty()) search.setText("")
+        else group = null
+        render()
+        slide(-1)
+    }
+
     private fun showPlaying(url: String?) {
-        val name = queue.firstOrNull { it.url == url }?.name ?: return
-        now.text = "▶  $name"
-        now.visibility = View.VISIBLE
-        list.notifyDataSetChanged()
+        if (url != null && view.visibility == View.VISIBLE) render()
     }
 
     private fun seen(url: String?, on: Boolean) {
@@ -259,19 +605,12 @@ class MainActivity : Activity() {
     }
 
     // Afiş: arka planda indirilir, küçültülüp bellekte tutulur.
-    private fun poster(v: TextView, url: String?) {
-        if (url == null || !url.startsWith("http")) {
-            v.setCompoundDrawables(null, null, null, null)
-            return
-        }
-        val d = resources.displayMetrics.density
-        val w = (44 * d).toInt()
-        val bmp = images.get(url)
-        val pic = if (bmp != null) BitmapDrawable(resources, bmp) else ColorDrawable(0x33888888)
-        pic.setBounds(0, 0, w, (64 * d).toInt())
-        v.setCompoundDrawables(pic, null, null, null)
-        v.compoundDrawablePadding = (12 * d).toInt()
-        if (bmp != null || !loading.add(url)) return
+    private fun poster(v: ImageView, url: String?) {
+        v.setBackgroundColor(0x33888888)
+        if (url == null || !url.startsWith("http")) return
+        images.get(url)?.let { v.setImageBitmap(it); return }
+        if (!loading.add(url)) return
+        val w = dp(180)
         pool.execute {
             val loaded = runCatching {
                 val c = URL(url).openConnection() as HttpURLConnection
@@ -289,7 +628,10 @@ class MainActivity : Activity() {
             if (loaded != null) runOnUiThread {
                 images.put(url, loaded)
                 loading.remove(url)
-                list.notifyDataSetChanged()
+                if (!redrawing) {
+                    redrawing = true
+                    grid.postDelayed({ redrawing = false; list.notifyDataSetChanged() }, 250)
+                }
             }
         }
     }
@@ -376,6 +718,10 @@ class MainActivity : Activity() {
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
         player.prepare()
         player.play()
+        view.visibility = View.VISIBLE
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
+        prefs.edit().putString("recent", (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
+        render()
     }
 
     private fun save(item: MediaItem?, pos: Long) {
@@ -489,8 +835,10 @@ class MainActivity : Activity() {
             }
         }
         runOnUiThread {
+            val seasons = found.groupBy { it.name.substringAfterLast(" S").substringBefore("E") }
+            val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
             AlertDialog.Builder(this).setTitle(show.name)
-                .setItems(found.map { it.name }.toTypedArray()) { _, i -> play(found[i], found) }.show()
+                .setItems(names) { _, i -> this@MainActivity.series = show; this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
         }
     }
 
@@ -511,7 +859,7 @@ class MainActivity : Activity() {
         val found = parse(text)
         require(found.isNotEmpty())
         File(filesDir, "liste.m3u").writeText(text)
-        runOnUiThread { all = found; group = null; render(); toast("Yüklendi: ${found.size}") }
+        runOnUiThread { all = found; group = null; eps = null; render(); toast("Yüklendi: ${found.size}"); refreshMeta() }
     }
 
     private fun parse(text: String): List<Ch> {
@@ -562,10 +910,20 @@ class MainActivity : Activity() {
         play(Ch(name, uri.toString(), LOCAL), locals())
     }
 
-    @Suppress("DEPRECATION")
     private fun fullscreen(on: Boolean) {
+        // Otomatik döndür kapalıyken ekran sabit kalır, açıkken telefonu izler.
+        val auto = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+        requestedOrientation = if (on) { if (auto) 6 else 0 } else { if (auto) 1 else -1 }
+        setFull(on)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setFull(on: Boolean) {
         full = on
-        requestedOrientation = if (on) 6 else -1     // 6: yatay (sensör)
+        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else bg)
+        window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
+        view.post { applyScale() }
+        header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
         window.decorView.systemUiVisibility = if (on) 0x1006 else 0
         view.layoutParams.height = if (on) -1 else
@@ -575,17 +933,14 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
-        if (!full && c.orientation == Configuration.ORIENTATION_LANDSCAPE) view.layoutParams.height =
-            resources.displayMetrics.heightPixels / 2
-        else if (!full) view.layoutParams.height = resources.displayMetrics.widthPixels * 9 / 16
-        view.requestLayout()
+        if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
             full -> fullscreen(false)
-            group != null -> { group = null; render() }
+            view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
             else -> super.onBackPressed()
         }
     }
@@ -599,6 +954,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         player.release()
         pool.shutdownNow()
+        turns.disable()
         super.onDestroy()
     }
 }
