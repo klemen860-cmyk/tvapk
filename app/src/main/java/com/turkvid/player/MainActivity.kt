@@ -47,7 +47,7 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var count: TextView
     private lateinit var now: TextView
-    private lateinit var audioButton: TextView
+    private lateinit var audioButton: ImageView
     private lateinit var list: BaseAdapter
     private lateinit var grid: GridView
     private lateinit var header: LinearLayout
@@ -55,6 +55,15 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
+    private var series: Ch? = null
+    private lateinit var find: View
+    private lateinit var gear: View
+    private lateinit var dots: View
+    private lateinit var details: ScrollView
+    private lateinit var heart: ImageView
+    private var showInfo: Boolean? = null
+    private var infoUrl: String? = null
+    @Volatile private var meta = mapOf<String, Pair<Double, Long>>()
     private val prefs by lazy { getSharedPreferences("turkvid", MODE_PRIVATE) }
     private var all = listOf<Ch>()
     private var rows = listOf<Ch?>()          // null: geri satırı; url boş: kategori
@@ -105,19 +114,21 @@ class MainActivity : Activity() {
         view.setShowSubtitleButton(true)      // ses izi: oynatıcıdaki dişli menüsü
         view.keepScreenOn = true
         // "SES" düğmesi: oynatıcı çubuğunda altyazı (CC) düğmesinin yanında
-        audioButton = TextView(this)
-        audioButton.text = "SES"
-        audioButton.textSize = 14f
-        audioButton.setTypeface(null, 1)
-        audioButton.setTextColor(-1)
-        audioButton.gravity = Gravity.CENTER
+        audioButton = control(R.drawable.ic_note)
         audioButton.alpha = 0.4f
         audioButton.setOnClickListener { if (audioTracks().isNotEmpty()) chooseAudio() }
         val cc = view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)
         val controls = cc.parent as ViewGroup
         val size = (48 * resources.displayMetrics.density).toInt()
         controls.addView(audioButton, controls.indexOfChild(cc), LinearLayout.LayoutParams(size, size))
-        view.setFullscreenButtonClickListener { fullscreen(it) }
+        heart = control(R.drawable.ic_heart)
+        heart.setOnClickListener { toggleFav() }
+        val about = control(R.drawable.ic_info)
+        about.setOnClickListener { showInfo = details.visibility != View.VISIBLE; render() }
+        controls.addView(about, 0, LinearLayout.LayoutParams(size, size))
+        controls.addView(heart, 1, LinearLayout.LayoutParams(size, size))
+        view.setFullscreenButtonClickListener { fullscreen(!full) }
+        turns.enable()
 
         val root = column()
         root.setBackgroundColor(bg)
@@ -129,12 +140,16 @@ class MainActivity : Activity() {
         title.setPadding(dp(16), 0, 0, 0)
         header.addView(back)
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(icon("🔍") {
+        find = icon("🔍") {
             val open = search.visibility != View.VISIBLE
             search.visibility = if (open) View.VISIBLE else View.GONE
             if (!open) search.setText("") else search.requestFocus()
-        })
-        header.addView(icon("⚙") { settings() })
+        }
+        gear = icon("⚙") { settings() }
+        dots = icon("⋮") { options(dots) }
+        header.addView(find)
+        header.addView(gear)
+        header.addView(dots)
         root.addView(header, LinearLayout.LayoutParams(-1, dp(64)))
         view.visibility = View.GONE
         root.addView(view, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels * 9 / 16))
@@ -174,7 +189,12 @@ class MainActivity : Activity() {
         grid.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
         grid.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
         panel.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        details = ScrollView(this)
+        details.visibility = View.GONE
+        panel.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        runCatching { readMeta() }
+        refreshMeta()
 
         runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
         render()
@@ -200,6 +220,128 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
+    private val turns by lazy { object : OrientationEventListener(this) {
+        override fun onOrientationChanged(a: Int) {
+            val side = a in 75..105 || a in 255..285
+            val up = a in 0..15 || a in 345..359
+            if ((requestedOrientation == 6 && side) || (requestedOrientation == 1 && up)) requestedOrientation = 4
+        }
+    } }
+
+    private fun control(icon: Int) = ImageView(this).apply {
+        setImageResource(icon)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+    }
+
+    private fun mode() = if (view.visibility == View.VISIBLE || eps != null) 0
+        else prefs.getInt("view$tab", if (tab == 3) 0 else 3)
+
+    private fun options(anchor: View) {
+        val p = PopupMenu(this, anchor)
+        fun sub(id: Int, name: String, names: List<String>, selected: Int) {
+            val m = p.menu.addSubMenu(name)
+            names.forEachIndexed { i, n -> m.add(id, id + i, i, n) }
+            m.setGroupCheckable(id, true, true)
+            m.getItem(selected).isChecked = true
+        }
+        sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt("sort$tab", 0))
+        sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
+        p.setOnMenuItemClickListener {
+            if (it.itemId >= 200) prefs.edit().putInt("view$tab", it.itemId - 200).apply()
+            else if (it.itemId >= 100) prefs.edit().putInt("sort$tab", it.itemId - 100).apply()
+            if (it.itemId >= 100) render()
+            true
+        }
+        p.show()
+    }
+
+    private fun sorted(items: List<Ch>) = when (prefs.getInt("sort$tab", 0)) {
+        1 -> items.sortedBy { it.name.lowercase() }
+        2 -> items.sortedByDescending { it.name.lowercase() }
+        3 -> items.sortedByDescending { meta[key(it)]?.second ?: 0L }
+        4 -> items.sortedByDescending { meta[key(it)]?.first ?: 0.0 }
+        else -> items
+    }
+
+    private val movieId = Regex("/movie/.*/(\\d+)\\.")
+    private fun key(c: Ch) = if (c.url.startsWith("series:")) "s:" + c.url.substringAfter(':')
+        else movieId.find(c.url)?.let { "m:" + it.groupValues[1] }
+
+    private fun readMeta() {
+        meta = File(filesDir, "meta.txt").readLines().map { it.split("|") }
+            .associate { it[0] to (it[1].toDouble() to it[2].toLong()) }
+    }
+
+    // Puan ve eklenme tarihi M3U'da yok; Xtream API'den alınır.
+    private fun refreshMeta() {
+        if (prefs.getString("server", "") == "") return
+        thread { runCatching {
+            val out = StringBuilder()
+            for ((action, kind, id) in listOf(Triple("get_vod_streams", "m", "stream_id"), Triple("get_series", "s", "series_id"))) {
+                val a = JSONArray(api(action))
+                for (i in 0 until a.length()) {
+                    val o = a.getJSONObject(i)
+                    val date = o.optString("added").ifBlank { o.optString("last_modified") }
+                    out.append("$kind:${o.optString(id)}|${o.optString("rating").toDoubleOrNull() ?: 0.0}|${date.toLongOrNull() ?: 0L}\n")
+                }
+            }
+            File(filesDir, "meta.txt").writeText(out.toString())
+            readMeta()
+            runOnUiThread { render() }
+        } }
+    }
+
+    private fun favKey(url: String) = series?.url?.takeIf { eps != null } ?: url
+
+    private fun toggleFav() {
+        val url = player.currentMediaItem?.mediaId ?: return
+        val k = favKey(url)
+        val fav = set("fav")
+        prefs.edit().putStringSet("fav", if (k in fav) fav - k else fav + k).apply()
+        render()
+    }
+
+    private fun loadInfo(c: Ch) {
+        infoUrl = c.url
+        val target = series?.takeIf { eps != null } ?: c
+        fill(target, JSONObject())
+        val id = key(target) ?: return
+        thread { runCatching {
+            val action = if (id.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
+            val j = JSONObject(api(action + id.drop(2))).getJSONObject("info")
+            runOnUiThread { if (infoUrl == c.url) fill(target, j) }
+        } }
+    }
+
+    private fun fill(c: Ch, j: JSONObject) {
+        val frame = FrameLayout(this)
+        val pic = ImageView(this)
+        pic.alpha = 0.4f
+        poster(pic, c.logo)
+        if (c.logo != null) frame.addView(pic, FrameLayout.LayoutParams(dp(150), dp(220), Gravity.END).apply { setMargins(0, dp(16), dp(16), 0) })
+        val text = column()
+        text.setPadding(dp(20), dp(12), dp(20), dp(20))
+        fun add(head: String, vararg keys: String, fallback: String = "") {
+            val value = keys.map { j.optString(it) }.firstOrNull { it != "" && it != "null" } ?: fallback
+            if (value == "") return
+            text.addView(label(head, 16f, fg).apply { setTypeface(null, 1); setPadding(0, dp(12), 0, dp(4)) })
+            text.addView(label(value, 15f, fg))
+        }
+        add("Tür", "genre", fallback = c.group)
+        val score = j.optString("rating").toDoubleOrNull() ?: meta[key(c)]?.first ?: 0.0
+        if (score > 0) {
+            val full = Math.round(score / 2).toInt().coerceIn(0, 5)
+            text.addView(label("★".repeat(full) + "☆".repeat(5 - full) + "  ($score)", 22f, accent))
+        }
+        add("Açıklama", "plot", "description")
+        add("Yönetmen", "director")
+        add("Oyuncular", "cast", "actors")
+        add("Yayınlanma tarihi", "releasedate", "releaseDate", "release_date")
+        frame.addView(text)
+        details.removeAllViews()
+        details.addView(frame)
+    }
+
     private fun settings() {
         val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
@@ -221,14 +363,25 @@ class MainActivity : Activity() {
             name.maxLines = 2
             box.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
             box.addView(label(c.logo ?: "", 12f, dim))
-        } else if (eps == null && tab != 3) {
-            height = 280
+        } else if (mode() != 0) {
+            val m = mode()
+            height = listOf(0, 180, 160, 290)[m]
             box.orientation = LinearLayout.VERTICAL
+            box.setPadding(dp(6), dp(6), dp(6), dp(6))
+            val frame = FrameLayout(this)
             val pic = ImageView(this)
-            pic.scaleType = ImageView.ScaleType.CENTER_CROP
+            pic.scaleType = if (m == 3 || tab != 3) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
             poster(pic, c.logo)
-            box.addView(pic, LinearLayout.LayoutParams(-1, 0, 1f))
-            val name = label(mark + c.name, 14f, if (on) accent else fg)
+            frame.addView(pic, FrameLayout.LayoutParams(-1, -1))
+            val score = meta[key(c)]?.first ?: 0.0
+            if (score > 0) {
+                val badge = label("★ $score", 13f, 0xFFFFEB3B.toInt())
+                badge.setBackgroundColor(0xAA222228.toInt())
+                badge.setPadding(dp(8), dp(4), dp(8), dp(4))
+                frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+            }
+            box.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+            val name = label(mark + c.name, if (m == 1) 12f else 14f, if (on) accent else fg)
             name.gravity = Gravity.CENTER
             name.setLines(2)
             box.addView(name, LinearLayout.LayoutParams(-1, -2))
@@ -291,10 +444,25 @@ class MainActivity : Activity() {
             group == FAVS -> items.filter { it.url in fav }
             else -> items.filter { it.group == group }
         }
-        grid.numColumns = if (seasons == null && (home || tab != 3)) 2 else 1
-        title.text = if (home) "TURKVID" else if (seasons != null) seasons.firstOrNull()?.name?.substringBeforeLast(" S") else group ?: "Arama"
-        back.visibility = if (home && view.visibility != View.VISIBLE) View.GONE else View.VISIBLE
-        tabs.visibility = if (home && view.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        val page = view.visibility == View.VISIBLE
+        if (!home && seasons == null) rows = sorted(rows.filterNotNull())
+        grid.numColumns = if (home) 2 else listOf(1, 3, 2, 2)[mode()]
+        val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
+        title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
+        back.visibility = if (home && !page) View.GONE else View.VISIBLE
+        tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
+        find.visibility = if (page) View.GONE else View.VISIBLE
+        gear.visibility = if (home && !page) View.VISIBLE else View.GONE
+        dots.visibility = if (!home && !page && seasons == null) View.VISIBLE else View.GONE
+        if (page) search.visibility = View.GONE
+        val wantInfo = page && (showInfo ?: (tab == 1 && seasons == null))
+        details.visibility = if (wantInfo) View.VISIBLE else View.GONE
+        grid.visibility = if (wantInfo) View.GONE else View.VISIBLE
+        if (page && current != null) {
+            val faved = favKey(current.url) in set("fav")
+            heart.setImageResource(if (faved) R.drawable.ic_heart_on else R.drawable.ic_heart)
+            if (infoUrl != current.url) loadInfo(current)
+        }
         tabs.removeAllViews()
         for ((name, t) in listOf("Kanallar" to 3, "Filmler" to 1, "Diziler" to 2)) {
             val v = label(name, 16f, if (t == tab) accent else dim)
@@ -304,7 +472,7 @@ class MainActivity : Activity() {
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(56), 1f))
         }
         count.text = if (rows.isNotEmpty()) "" else if (all.isEmpty()) "⚙ simgesinden bir liste ekle" else "Burada henüz bir şey yok"
-        count.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        count.visibility = if (rows.isEmpty() && !page) View.VISIBLE else View.GONE
         list.notifyDataSetChanged()
     }
 
@@ -324,7 +492,10 @@ class MainActivity : Activity() {
             player.stop()
             player.clearMediaItems()
             view.visibility = View.GONE
-            now.visibility = View.GONE
+            showInfo = null
+            infoUrl = null
+            if (full) setFull(false)
+            requestedOrientation = -1
         } else if (eps != null) eps = null
         else if (search.text.isNotEmpty()) search.setText("")
         else group = null
@@ -332,10 +503,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPlaying(url: String?) {
-        val name = queue.firstOrNull { it.url == url }?.name ?: return
-        now.text = "▶  $name"
-        now.visibility = View.VISIBLE
-        list.notifyDataSetChanged()
+        if (url != null && view.visibility == View.VISIBLE) render()
     }
 
     private fun seen(url: String?, on: Boolean) {
@@ -485,8 +653,8 @@ class MainActivity : Activity() {
         player.prepare()
         player.play()
         view.visibility = View.VISIBLE
-        now.text = "▶  ${c.name}"
-        now.visibility = View.VISIBLE
+        if (requestedOrientation == -1) requestedOrientation = 4   // sensör: çevirince döner
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString("recent", (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
     }
@@ -605,7 +773,7 @@ class MainActivity : Activity() {
             val seasons = found.groupBy { it.name.substringAfterLast(" S").substringBefore("E") }
             val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
             AlertDialog.Builder(this).setTitle(show.name)
-                .setItems(names) { _, i -> this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
+                .setItems(names) { _, i -> this@MainActivity.series = show; this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
         }
     }
 
@@ -626,7 +794,7 @@ class MainActivity : Activity() {
         val found = parse(text)
         require(found.isNotEmpty())
         File(filesDir, "liste.m3u").writeText(text)
-        runOnUiThread { all = found; group = null; eps = null; render(); toast("Yüklendi: ${found.size}") }
+        runOnUiThread { all = found; group = null; eps = null; render(); toast("Yüklendi: ${found.size}"); refreshMeta() }
     }
 
     private fun parse(text: String): List<Ch> {
@@ -677,10 +845,14 @@ class MainActivity : Activity() {
         play(Ch(name, uri.toString(), LOCAL), locals())
     }
 
-    @Suppress("DEPRECATION")
     private fun fullscreen(on: Boolean) {
+        requestedOrientation = if (on) 6 else 1
+        setFull(on)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setFull(on: Boolean) {
         full = on
-        requestedOrientation = if (on) 6 else -1     // 6: yatay (sensör)
         header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
         window.decorView.systemUiVisibility = if (on) 0x1006 else 0
@@ -691,10 +863,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
-        if (!full && c.orientation == Configuration.ORIENTATION_LANDSCAPE) view.layoutParams.height =
-            resources.displayMetrics.heightPixels / 2
-        else if (!full) view.layoutParams.height = resources.displayMetrics.widthPixels * 9 / 16
-        view.requestLayout()
+        if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
     }
 
     @Deprecated("Deprecated in Java")
@@ -715,6 +884,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         player.release()
         pool.shutdownNow()
+        turns.disable()
         super.onDestroy()
     }
 }
