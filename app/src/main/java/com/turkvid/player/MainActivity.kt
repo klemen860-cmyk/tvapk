@@ -11,6 +11,9 @@ import android.graphics.drawable.ColorDrawable
 import android.util.LruCache
 import java.util.concurrent.Executors
 import android.net.Uri
+import android.graphics.drawable.StateListDrawable
+import android.provider.Settings
+import androidx.media3.ui.AspectRatioFrameLayout
 import android.os.*
 import android.provider.OpenableColumns
 import android.text.*
@@ -106,6 +109,7 @@ class MainActivity : Activity() {
             override fun onTracksChanged(tracks: Tracks) {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
+            override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
             override fun onPlayerError(error: PlaybackException) = retry(error)
         })
 
@@ -129,6 +133,10 @@ class MainActivity : Activity() {
         controls.addView(heart, 1, LinearLayout.LayoutParams(size, size))
         view.setFullscreenButtonClickListener { fullscreen(!full) }
         turns.enable()
+        val scale = control(android.R.drawable.ic_menu_crop)
+        scale.setOnClickListener { chooseScale() }
+        view.addView(scale, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { scale.visibility = it })
 
         val root = column()
         root.setBackgroundColor(bg)
@@ -188,6 +196,7 @@ class MainActivity : Activity() {
         grid.adapter = list
         grid.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
         grid.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
+        grid.selector = ColorDrawable(0)
         panel.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
         details = ScrollView(this)
         details.visibility = View.GONE
@@ -224,7 +233,7 @@ class MainActivity : Activity() {
         override fun onOrientationChanged(a: Int) {
             val side = a in 75..105 || a in 255..285
             val up = a in 0..15 || a in 345..359
-            if ((requestedOrientation == 6 && side) || (requestedOrientation == 1 && up)) requestedOrientation = 4
+            if ((requestedOrientation == 6 && side) || (requestedOrientation == 1 && up)) requestedOrientation = -1
         }
     } }
 
@@ -342,6 +351,46 @@ class MainActivity : Activity() {
         details.addView(frame)
     }
 
+    private var redrawing = false
+
+    private fun pressable(color: Int) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(0xFF8F8433.toInt()))
+        addState(intArrayOf(), ColorDrawable(color))
+        setExitFadeDuration(250)
+    }
+
+    private fun slide(dir: Int) {
+        grid.animate().cancel()
+        grid.alpha = 0f
+        grid.translationX = dir * dp(60).toFloat()
+        grid.animate().alpha(1f).translationX(0f).setDuration(180).start()
+    }
+
+    private fun chooseScale() {
+        val names = arrayOf("Sığdır", "Doldur", "Zoom", "Orijinal", "4:3", "16:9", "21:9")
+        AlertDialog.Builder(this).setTitle("Video ölçeklendirme")
+            .setSingleChoiceItems(names, prefs.getInt("scale", 0)) { d, i ->
+                prefs.edit().putInt("scale", i).apply()
+                applyScale()
+                d.dismiss()
+            }.show()
+    }
+
+    private fun applyScale() {
+        val frame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+        val mode = prefs.getInt("scale", 0)
+        val v = player.videoSize
+        val real = if (v.height > 0) v.width * v.pixelWidthHeightRatio / v.height else 16f / 9
+        frame.resizeMode = when (mode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        frame.setAspectRatio(when (mode) { 4 -> 4f / 3; 5 -> 16f / 9; 6 -> 21f / 9; else -> real })
+        val small = mode == 3 && v.width in 1..view.width && v.height in 1..view.height
+        frame.layoutParams = FrameLayout.LayoutParams(if (small) v.width else -1, if (small) v.height else -1, Gravity.CENTER)
+    }
+
     private fun settings() {
         val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
@@ -353,7 +402,7 @@ class MainActivity : Activity() {
     private fun cell(c: Ch): View {
         val on = c.url != "" && c.url == player.currentMediaItem?.mediaId
         val box = LinearLayout(this)
-        box.setBackgroundColor(card)
+        box.background = pressable(card)
         box.gravity = Gravity.CENTER_VERTICAL
         box.setPadding(dp(12), dp(8), dp(12), dp(8))
         var height = 76
@@ -406,12 +455,20 @@ class MainActivity : Activity() {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
     private fun set(key: String) = prefs.getStringSet(key, emptySet())!!
 
+    private val episodeName = Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE)
+    private var cached: List<Ch>? = null
+    private var byTab = mapOf<Int, List<Ch>>()
+    private fun itemsOf(t: Int): List<Ch> {
+        if (cached !== all) { byTab = all.groupBy { kind(it) }; cached = all }
+        return byTab[t].orEmpty() + locals().filter { kind(it) == t }
+    }
+
     private fun kind(c: Ch): Int {
         val g = c.group.uppercase()
         return when {
             c.url.contains("/live/") || g.contains("CANLI") -> 3
             c.url.contains("/series/") || c.url.startsWith("series:") ||
-                Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE).containsMatchIn(c.name) -> 2
+                episodeName.containsMatchIn(c.name) -> 2
             else -> 1
         }
     }
@@ -421,13 +478,13 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
-    private fun setTab(t: Int) { tab = t; group = null; eps = null; render() }
+    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); slide(dir) }
 
     private fun recent() = prefs.getString("recent", "")!!.split("\n").filter { it != "" }
 
     private fun render() {
         val q = search.text.toString().trim().lowercase()
-        val items = (all + locals()).filter { kind(it) == tab }
+        val items = itemsOf(tab)
         val fav = set("fav")
         val seasons = eps
         val home = group == null && q == ""
@@ -467,7 +524,7 @@ class MainActivity : Activity() {
         for ((name, t) in listOf("Kanallar" to 3, "Filmler" to 1, "Diziler" to 2)) {
             val v = label(name, 16f, if (t == tab) accent else dim)
             v.gravity = Gravity.CENTER
-            if (t == tab) v.setBackgroundColor(card)
+            v.background = pressable(if (t == tab) card else bg)
             v.setOnClickListener { setTab(t) }
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(56), 1f))
         }
@@ -479,7 +536,7 @@ class MainActivity : Activity() {
     private fun tap(c: Ch?) {
         when {
             c == null -> return
-            c.url == "" -> { group = c.group; render(); grid.setSelection(0) }
+            c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
             else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
         }
@@ -500,6 +557,7 @@ class MainActivity : Activity() {
         else if (search.text.isNotEmpty()) search.setText("")
         else group = null
         render()
+        slide(-1)
     }
 
     private fun showPlaying(url: String?) {
@@ -565,7 +623,10 @@ class MainActivity : Activity() {
             if (loaded != null) runOnUiThread {
                 images.put(url, loaded)
                 loading.remove(url)
-                list.notifyDataSetChanged()
+                if (!redrawing) {
+                    redrawing = true
+                    grid.postDelayed({ redrawing = false; list.notifyDataSetChanged() }, 250)
+                }
             }
         }
     }
@@ -653,7 +714,6 @@ class MainActivity : Activity() {
         player.prepare()
         player.play()
         view.visibility = View.VISIBLE
-        if (requestedOrientation == -1) requestedOrientation = 4   // sensör: çevirince döner
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString("recent", (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
@@ -846,13 +906,18 @@ class MainActivity : Activity() {
     }
 
     private fun fullscreen(on: Boolean) {
-        requestedOrientation = if (on) 6 else 1
+        // Otomatik döndür kapalıyken ekran sabit kalır, açıkken telefonu izler.
+        val auto = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+        requestedOrientation = if (on) { if (auto) 6 else 0 } else { if (auto) 1 else -1 }
         setFull(on)
     }
 
     @Suppress("DEPRECATION")
     private fun setFull(on: Boolean) {
         full = on
+        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else bg)
+        window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
+        view.post { applyScale() }
         header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
         window.decorView.systemUiVisibility = if (on) 0x1006 else 0
