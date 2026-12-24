@@ -689,8 +689,17 @@ class MainActivity : Activity() {
         setPadding(dp(12), dp(12), dp(12), dp(12))
     }
 
-    private fun mode() = if (view.visibility == View.VISIBLE || eps != null) 0
-        else prefs.getInt("view$tab", if (tab == 3) 0 else 3)
+    // Kategori ekranının sıralama ve görünümü, kategori içindekinden ayrı saklanır.
+    private val atHome get() = group == null && eps == null && search.text.toString().trim() == ""
+    private val viewKey get() = if (atHome) "homeView$tab" else "view$tab"
+    private val sortKey get() = if (atHome) "homeSort$tab" else "sort$tab"
+    private var covers = mapOf<String, String?>()    // Afiş görünümünde kategori resmi
+
+    private fun mode() = when {
+        atHome -> prefs.getInt(viewKey, 2)
+        view.visibility == View.VISIBLE || eps != null -> 0
+        else -> prefs.getInt(viewKey, if (tab == 3) 0 else 3)
+    }
 
     private fun options(anchor: View) {
         val p = PopupMenu(this, anchor)
@@ -701,21 +710,21 @@ class MainActivity : Activity() {
             m.getItem(selected).isChecked = true
         }
         p.menu.add(0, 1, 0, "Listeyi güncelle")
-        if ((group != null || search.text.isNotEmpty()) && eps == null) {
-        sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt("sort$tab", 0))
-        sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
+        if (eps == null) {
+            sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt(sortKey, 0))
+            sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
         }
         p.setOnMenuItemClickListener {
             if (it.itemId == 1) updateList(true)
-            if (it.itemId >= 200) prefs.edit().putInt("view$tab", it.itemId - 200).apply()
-            else if (it.itemId >= 100) prefs.edit().putInt("sort$tab", it.itemId - 100).apply()
+            if (it.itemId >= 200) prefs.edit().putInt(viewKey, it.itemId - 200).apply()
+            else if (it.itemId >= 100) prefs.edit().putInt(sortKey, it.itemId - 100).apply()
             if (it.itemId >= 100) render()
             true
         }
         p.show()
     }
 
-    private fun sorted(items: List<Ch>) = when (prefs.getInt("sort$tab", 0)) {
+    private fun sorted(items: List<Ch>) = when (prefs.getInt(sortKey, 0)) {
         1 -> items.sortedBy { it.name.lowercase() }
         2 -> items.sortedByDescending { it.name.lowercase() }
         3 -> items.sortedByDescending { meta[key(it)]?.second ?: 0L }
@@ -1017,7 +1026,31 @@ class MainActivity : Activity() {
         box.setPadding(dp(12), dp(8), dp(12), dp(8))
         var height = 76
         val mark = if (on) "▶ " else if (c.url in set("seen")) "✓ " else ""
-        if (c.url == "") {
+        if (c.url == "" && mode() == 3) {
+            height = 290
+            box.orientation = LinearLayout.VERTICAL
+            box.setPadding(dp(6), dp(6), dp(6), dp(6))
+            val pic = ImageView(this)
+            pic.scaleType = if (tab == 3) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            poster(pic, covers[c.group])
+            box.addView(pic, LinearLayout.LayoutParams(-1, 0, 1f))
+            val name = label(c.name, 14f, if (c.group == FAVS) accent else fg)
+            name.gravity = Gravity.CENTER
+            name.setLines(2)
+            box.addView(name, LinearLayout.LayoutParams(-1, -2))
+            box.addView(label(c.logo ?: "", 12f, dim))
+        } else if (c.url == "" && mode() == 1) {
+            height = 100
+            box.orientation = LinearLayout.VERTICAL
+            box.gravity = Gravity.CENTER
+            box.setPadding(dp(6), dp(6), dp(6), dp(6))
+            val name = label(c.name, 13f, if (c.group == FAVS) accent else fg)
+            name.gravity = Gravity.CENTER
+            name.maxLines = 3
+            name.ellipsize = TextUtils.TruncateAt.END
+            box.addView(name, LinearLayout.LayoutParams(-1, -2))
+            box.addView(label(c.logo ?: "", 12f, dim))
+        } else if (c.url == "") {
             val name = label(c.name, 16f, if (c.group == FAVS) accent else fg)
             name.maxLines = 2
             box.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1164,9 +1197,26 @@ class MainActivity : Activity() {
             q != "" -> items.filter { it.name.lowercase().contains(q) }
             home -> {
                 fun tile(name: String, n: Int?) = Ch(name, "", name, logo = n?.toString())
+                val groups = items.groupBy { it.group }
+                covers = groups.mapValues { (_, l) -> l.firstNotNullOfOrNull { it.logo } } +
+                    (ALL to items.firstNotNullOfOrNull { it.logo })
+                // Sabit kutular hep başta kalır; yalnızca kategoriler sıralanır.
+                val names = groups.keys.toList()
+                val ordered = when (prefs.getInt(sortKey, 0)) {
+                    1 -> names.sortedBy { it.lowercase() }
+                    2 -> names.sortedByDescending { it.lowercase() }
+                    3 -> names.sortedByDescending { g -> groups.getValue(g).maxOf { meta[key(it)]?.second ?: 0L } }
+                    4 -> {
+                        val score = groups.mapValues { (_, l) ->
+                            l.mapNotNull { meta[key(it)]?.first?.takeIf { r -> r > 0 } }.average().takeUnless { it.isNaN() } ?: 0.0
+                        }
+                        names.sortedByDescending { score.getValue(it) }
+                    }
+                    else -> names
+                }
                 listOfNotNull(tile(ALL, items.size),
                     if (tab == 3) null else tile(RESUME, resumeItems().size), tile(RECENT, null), tile(FAVS, items.count { it.url in fav })) +
-                    items.groupingBy { it.group }.eachCount().map { tile(it.key, it.value) }
+                    ordered.map { tile(it, groups.getValue(it).size) }
             }
             group == ALL -> items
             group == RESUME -> resumeItems()
@@ -1179,7 +1229,7 @@ class MainActivity : Activity() {
         }
         val page = view.visibility == View.VISIBLE
         if (!home && seasons == null && group != RESUME) rows = sorted(rows.filterNotNull())
-        grid.numColumns = if (home) 2 else listOf(1, 3, 2, 2)[mode()]
+        grid.numColumns = listOf(1, 3, 2, 2)[mode()]
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
         title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
         brand.visibility = if (home && !page) View.VISIBLE else View.GONE
