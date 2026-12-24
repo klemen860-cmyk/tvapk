@@ -188,7 +188,15 @@ class MainActivity : Activity() {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
             override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
-            override fun onPlayerError(error: PlaybackException) = retry()
+            override fun onPlayerError(error: PlaybackException) {
+                // İlk denemenin hatası gösterilir; sonraki denemeler başka türle olduğu için yanıltır.
+                if (tried[player.currentMediaItem?.mediaId].isNullOrEmpty()) {
+                    val http = error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+                    failure.text = "Oynatılamadı\n" +
+                        (http?.let { "Sunucu hatası ${it.responseCode}" } ?: error.errorCodeName)
+                }
+                retry()
+            }
         })
 
         view = PlayerView(this)
