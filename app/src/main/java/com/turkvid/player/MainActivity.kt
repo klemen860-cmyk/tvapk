@@ -117,6 +117,7 @@ class MainActivity : Activity() {
     private var group: String? = null
     private var tab = 3
     private var queue = listOf<Ch>()
+    private var lineup = listOf<Ch>()         // oynatmanın başlatıldığı listenin tamamı
     private var full = false
     @Volatile private var headers = mapOf("User-Agent" to UA)
     private val tried = HashMap<String, MutableSet<String>>()
@@ -326,9 +327,21 @@ class MainActivity : Activity() {
         window.attributes = window.attributes.apply { screenBrightness = value }
     }
 
+    // Canlı yayında önceki / sonraki kanal; listenin sonundan başa döner.
+    private fun zap(step: Int) {
+        val url = player.currentMediaItem?.mediaId ?: return
+        val channels = lineup.filter { kind(it) == 3 }
+        val i = channels.indexOfFirst { it.url == url }
+        if (i < 0 || channels.size < 2) return
+        val next = channels[(i + step + channels.size) % channels.size]
+        play(next, channels)
+        controls.visibility = View.GONE
+        showHint(if (step > 0) "${next.name}  »" else "«  ${next.name}")
+    }
+
     // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses; çift dokunma 15 sn sarar.
     private val gestures = object : GestureDetector.SimpleOnGestureListener() {
-        private var swipe = 0              // 0: belli değil, 1: parlaklık, 2: ses, 3: yok say
+        private var swipe = 0              // 0: belli değil, 1: parlaklık, 2: ses, 3: yok say, 4: kanal
         private var start = 0f
 
         override fun onDown(e: MotionEvent): Boolean {
@@ -352,10 +365,21 @@ class MainActivity : Activity() {
             val up = e1.y - e2.y
             if (swipe == 0) {
                 // Üst kenardan çekme bildirim paneline aittir.
-                swipe = if (e1.y < dp(32) || Math.abs(up) < Math.abs(e2.x - e1.x)) 3
-                    else if (e1.x < view.width / 2) 1 else 2
+                swipe = if (e1.y < dp(32)) 3
+                    else if (Math.abs(up) < Math.abs(e2.x - e1.x)) {
+                        // Yan kenardan çekme geri hareketine aittir.
+                        if (e1.x < dp(32) || e1.x > view.width - dp(32)) 3 else 4
+                    } else if (e1.x < view.width / 2) 1 else 2
                 start = if (swipe == 1) brightness()
                     else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+            }
+            if (swipe == 4) {
+                val across = e2.x - e1.x
+                if (Math.abs(across) > view.width * 0.15f) {
+                    swipe = 3                        // bir kaydırmada tek kanal
+                    zap(if (across < 0) 1 else -1)
+                }
+                return true
             }
             val change = up / (view.height * 0.8f)
             if (swipe == 1) {
@@ -1293,6 +1317,7 @@ class MainActivity : Activity() {
 
     private fun play(c: Ch, from: List<Ch>) {
         save(player.currentMediaItem, player.currentPosition)
+        lineup = from
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
