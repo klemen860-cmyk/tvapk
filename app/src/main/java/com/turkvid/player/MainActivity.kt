@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -276,6 +277,85 @@ class MainActivity : Activity() {
         updateControls()
     }
 
+    private lateinit var hint: TextView
+    private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
+    private val hideHint = Runnable { hint.visibility = View.GONE }
+
+    private fun showHint(text: String, side: Int = Gravity.CENTER_HORIZONTAL) {
+        hint.text = text
+        hint.layoutParams = FrameLayout.LayoutParams(-2, -2, side or Gravity.CENTER_VERTICAL).apply {
+            setMargins(dp(72), 0, dp(72), 0)
+        }
+        hint.visibility = View.VISIBLE
+        hint.removeCallbacks(hideHint)
+        hint.postDelayed(hideHint, 900)
+    }
+
+    private fun jump(seconds: Int) {
+        val length = player.duration
+        if (length <= 0 || player.isCurrentMediaItemLive) return showHint("Canlı yayında sarılamaz")
+        player.seekTo((player.currentPosition + seconds * 1000L).coerceIn(0L, length))
+        if (seconds > 0) showHint("+$seconds sn.  »", Gravity.RIGHT)
+        else showHint("«  -${-seconds} sn.", Gravity.LEFT)
+        updateControls()
+    }
+
+    private fun brightness(): Float {
+        val own = window.attributes.screenBrightness
+        return if (own >= 0) own
+            else Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
+    }
+
+    private fun setBrightness(value: Float) {
+        window.attributes = window.attributes.apply { screenBrightness = value }
+    }
+
+    // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses; çift dokunma 15 sn sarar.
+    private val gestures = object : GestureDetector.SimpleOnGestureListener() {
+        private var swipe = 0              // 0: belli değil, 1: parlaklık, 2: ses, 3: yok say
+        private var start = 0f
+
+        override fun onDown(e: MotionEvent): Boolean {
+            swipe = 0
+            return true
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (controls.visibility == View.VISIBLE) controls.visibility = View.GONE else showControls()
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (!full) return false
+            if (e.x < view.width * 0.4f) jump(-15) else if (e.x > view.width * 0.6f) jump(15)
+            return true
+        }
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (!full || e1 == null || e2.pointerCount > 1) return false
+            val up = e1.y - e2.y
+            if (swipe == 0) {
+                // Üst kenardan çekme bildirim paneline aittir.
+                swipe = if (e1.y < dp(32) || Math.abs(up) < Math.abs(e2.x - e1.x)) 3
+                    else if (e1.x < view.width / 2) 1 else 2
+                start = if (swipe == 1) brightness()
+                    else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+            }
+            val change = up / (view.height * 0.8f)
+            if (swipe == 1) {
+                val value = (start + change).coerceIn(0.01f, 1f)
+                setBrightness(value)
+                showHint("Parlaklık %${Math.round(value * 100)}")
+            } else if (swipe == 2) {
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val value = Math.round(start + change * max).coerceIn(0, max)
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                showHint("Ses %${value * 100 / max}")
+            }
+            return true
+        }
+    }
+
     // Tam ekran oynatıcı: altta bilgi kutusu, ortada oynat, sağda ölçeklendirme.
     private fun buildControls() {
         fun button(icon: Int, action: () -> Unit) = control(icon).apply {
@@ -366,14 +446,18 @@ class MainActivity : Activity() {
         scaleButton.setPadding(dp(6), dp(6), dp(6), dp(6))
         controls.addView(scaleButton)
 
-        // Videoya dokununca kontroller açılır / kapanır.
+        // Dokunma ve kaydırma hareketleri; kontroller açıkken de çalışır.
+        val detector = GestureDetector(this, gestures)
         val touch = View(this)
-        touch.setOnClickListener {
-            if (controls.visibility == View.VISIBLE) controls.visibility = View.GONE else showControls()
-        }
+        touch.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
+        controls.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
         view.addView(touch, FrameLayout.LayoutParams(-1, -1))
         view.addView(controls, FrameLayout.LayoutParams(-1, -1))
-        controls.setOnClickListener { controls.visibility = View.GONE }
+        hint = label("", 18f, 0xFFFFFFFF.toInt())
+        hint.background = GradientDrawable().apply { setColor(0xCC222228.toInt()); cornerRadius = dp(8).toFloat() }
+        hint.setPadding(dp(18), dp(10), dp(18), dp(10))
+        hint.visibility = View.GONE
+        view.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         layoutControls()
         controls.post(tick)
     }
@@ -1297,6 +1381,7 @@ class MainActivity : Activity() {
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
         layoutControls()
+        if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
     }
 
     override fun onConfigurationChanged(c: Configuration) {
