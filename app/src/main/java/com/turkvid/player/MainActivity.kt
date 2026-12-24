@@ -195,6 +195,13 @@ class MainActivity : Activity() {
                     val http = error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
                     failure.text = "Oynatılamadı\n" +
                         (http?.let { "Sunucu hatası ${it.responseCode}" } ?: error.errorCodeName)
+                    // Teşhis: adreslerin yalnızca sunucu ve ilk bölümü (kullanıcı adı / şifre yazılmaz).
+                    fun short(u: Uri) = "${u.host}/${u.pathSegments.firstOrNull() ?: ""}"
+                    val listed = player.currentMediaItem?.mediaId?.let { short(Uri.parse(it)) }
+                    failure.append("\nListe: $listed" + (http?.let {
+                        "\nHata veren: ${short(it.dataSpec.uri)}\nReferer: " +
+                            Uri.parse(it.dataSpec.httpRequestHeaders["Referer"] ?: "").host
+                    } ?: ""))
                 }
                 retry()
             }
@@ -559,7 +566,7 @@ class MainActivity : Activity() {
         hint.gravity = Gravity.CENTER
         hint.maxLines = 2
         view.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        failure = label("Oynatılamadı", 18f, 0xFFFFFFFF.toInt())
+        failure = label("Oynatılamadı", 14f, 0xFFFFFFFF.toInt())
         failure.gravity = Gravity.CENTER
         failure.visibility = View.GONE
         view.addView(failure, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
