@@ -1765,6 +1765,11 @@ class MainActivity : Activity() {
             val id = p.optInt("id")
             val row = LinearLayout(this)
             fillRow(row, p, rowColor, if (id == active) sign(0f, .55f, .35f, .85f, 1f, .2f) else null)
+            val remove = label("✕", 18f, dim)       // listeyi sil
+            remove.gravity = Gravity.CENTER
+            remove.background = pressable(rowColor)
+            remove.setOnClickListener { closePicker(); confirmDelete(id, p.optString("name")) }
+            row.addView(remove, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
             row.setOnClickListener { closePicker(); if (id != active) switchTo(id) }
             row.setOnLongClickListener { closePicker(); editProfile(p); true }
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
@@ -1823,8 +1828,8 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDelete(id: Int, name: String) {
-        if (profiles().size < 2) return toast("Tek liste silinemez")
         AlertDialog.Builder(this).setMessage("\"$name\" silinsin mi?").setPositiveButton("SİL") { _, _ ->
+            if (profiles().size < 2) return@setPositiveButton clearOnlyList()
             if (id == active) switchTo(profiles().first { it.optInt("id") != id }.optInt("id"))
             if (id != active) {
                 storeProfiles(profiles().filter { it.optInt("id") != id })
@@ -1835,6 +1840,25 @@ class MainActivity : Activity() {
                 render()
             }
         }.setNegativeButton("İPTAL", null).show()
+    }
+
+    // Tek kalan liste silinince uygulama boş haline döner.
+    private fun clearOnlyList() {
+        if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
+        val id = active
+        File(filesDir, listFile(id)).delete()
+        File(filesDir, metaFile(id)).delete()
+        if (resume.removeAll { it.list == id }) storeResume()
+        val e = prefs.edit().remove("profiles").remove(favName).remove(recentName)
+        connection.forEach { e.remove(it) }
+        e.apply()
+        all = listOf()
+        meta = mapOf()
+        group = null
+        eps = null
+        series = null
+        render()
+        toast("Liste silindi")
     }
 
     private fun addProfile(xtream: Boolean) {
