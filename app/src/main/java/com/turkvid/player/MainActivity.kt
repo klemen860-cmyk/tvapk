@@ -3,7 +3,9 @@ package com.turkvid.player
 import android.app.*
 import android.content.*
 import android.content.ClipboardManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -37,6 +39,25 @@ const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
 const val FAVS = "★ FAVORİLER"
 
+// Bölüm adından dizi adı, sezon ve bölüm numarası: "Ad S01 E02", "Ad 1. Sezon 2. Bölüm", "Ad 5. Bölüm".
+data class Ep(val show: String, val season: Int, val number: Int, val title: String)
+
+private val episodePatterns = listOf(
+    "(?<![\\p{L}\\d])S(\\d{1,3})[ ._-]*EP?[ ._-]?(\\d{1,4})",
+    "(?<!\\d)(\\d{1,3}) *\\.? *Sezon *[-:|]? *(\\d{1,4}) *\\.? *B[öo]l[üu]m",
+    "(?<!\\p{L})Sezon *(\\d{1,3}) *[-:|]? *B[öo]l[üu]m *(\\d{1,4})",
+    "(?<!\\d)()(\\d{1,4}) *\\. *B[öo]l[üu]m",
+    "(?<!\\p{L})()B[öo]l[üu]m *(\\d{1,4})",
+).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+fun episodeOf(name: String): Ep? {
+    val m = episodePatterns.firstNotNullOfOrNull { it.find(name) } ?: return null
+    val show = name.substring(0, m.range.first).trim(' ', '-', '_', '.', '|', ':', '(', '[')
+    if (show == "") return null
+    val title = name.substring(m.range.last + 1).trim(' ', '-', '_', '.', '|', ':', ')', ']')
+    return Ep(show, m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toInt(), title)
+}
+
 private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
     val meta: Map<String, Pair<Double, Long>>, val tab: Int)
 
@@ -64,6 +85,7 @@ class MainActivity : Activity() {
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
+    private var spot = 0                      // diziden geri dönünce listedeki yer
     private lateinit var find: View
     private lateinit var gear: View
     private lateinit var dots: View
@@ -104,6 +126,12 @@ class MainActivity : Activity() {
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
                 if (pos > 0) player.seekTo(pos)
             }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Yükleme uzun sürse de oynatma başlayınca kontroller kapanır.
+                controls.removeCallbacks(hide)
+                if (isPlaying) controls.postDelayed(hide, 4000)
+                updateControls()
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     val url = player.currentMediaItem?.mediaId
@@ -120,28 +148,10 @@ class MainActivity : Activity() {
 
         view = PlayerView(this)
         view.player = player
-        view.setShowSubtitleButton(true)      // ses izi: oynatıcıdaki dişli menüsü
+        view.useController = false            // kontroller aşağıda: buildControls()
         view.keepScreenOn = true
-        // "SES" düğmesi: oynatıcı çubuğunda altyazı (CC) düğmesinin yanında
-        audioButton = control(R.drawable.ic_note)
-        audioButton.alpha = 0.4f
-        audioButton.setOnClickListener { if (audioTracks().isNotEmpty()) chooseAudio() }
-        val cc = view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)
-        val controls = cc.parent as ViewGroup
-        val size = (48 * resources.displayMetrics.density).toInt()
-        controls.addView(audioButton, controls.indexOfChild(cc), LinearLayout.LayoutParams(size, size))
-        heart = control(R.drawable.ic_heart)
-        heart.setOnClickListener { toggleFav() }
-        val about = control(R.drawable.ic_info)
-        about.setOnClickListener { showInfo = details.visibility != View.VISIBLE; render() }
-        controls.addView(about, 0, LinearLayout.LayoutParams(size, size))
-        controls.addView(heart, 1, LinearLayout.LayoutParams(size, size))
-        view.setFullscreenButtonClickListener { fullscreen(!full) }
+        buildControls()
         turns.enable()
-        val scale = control(android.R.drawable.ic_menu_crop)
-        scale.setOnClickListener { chooseScale() }
-        view.addView(scale, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
-        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { scale.visibility = it })
 
         val root = column()
         root.setBackgroundColor(bg)
@@ -232,6 +242,238 @@ class MainActivity : Activity() {
         }
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
+    }
+
+    private val yellow = 0xFFE6D435.toInt()
+    private lateinit var controls: FrameLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var infoRow: LinearLayout
+    private lateinit var thumb: ImageView
+    private lateinit var videoName: TextView
+    private lateinit var videoGroup: TextView
+    private lateinit var remaining: TextView
+    private lateinit var position: TextView
+    private lateinit var total: TextView
+    private lateinit var seek: SeekBar
+    private lateinit var playSmall: ImageView
+    private lateinit var playBig: ImageView
+    private lateinit var fullButton: ImageView
+    private lateinit var scaleButton: ImageView
+    private var dragging = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            updateControls()
+            controls.postDelayed(this, 500)
+        }
+    }
+    private val hide = Runnable { if (player.isPlaying && !dragging) controls.visibility = View.GONE }
+
+    private fun showControls() {
+        controls.visibility = View.VISIBLE
+        controls.removeCallbacks(hide)
+        controls.postDelayed(hide, 4000)
+        updateControls()
+    }
+
+    // Tam ekran oynatıcı: altta bilgi kutusu, ortada oynat, sağda ölçeklendirme.
+    private fun buildControls() {
+        fun button(icon: Int, action: () -> Unit) = control(icon).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { action(); showControls() }
+        }
+        fun time() = label("", 12f, yellow)
+
+        controls = FrameLayout(this)
+        controls.visibility = View.GONE
+        bar = column()
+        bar.background = GradientDrawable().apply { setColor(0xF22E2F34.toInt()); cornerRadius = dp(6).toFloat() }
+        bar.setPadding(dp(8), dp(6), dp(8), dp(2))
+        bar.isClickable = true
+
+        infoRow = LinearLayout(this)
+        infoRow.gravity = Gravity.CENTER_VERTICAL
+        infoRow.setPadding(dp(16), dp(2), 0, 0)
+        thumb = ImageView(this)
+        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+        infoRow.addView(thumb, LinearLayout.LayoutParams(dp(24), dp(34)))
+        val names = column()
+        names.setPadding(dp(28), 0, dp(12), 0)
+        videoName = label("", 15f, 0xFFEEEEEE.toInt())
+        videoName.setSingleLine()
+        videoName.ellipsize = TextUtils.TruncateAt.END
+        videoGroup = time()
+        videoGroup.setSingleLine()
+        names.addView(videoName)
+        names.addView(videoGroup)
+        infoRow.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        remaining = time()
+        infoRow.addView(remaining, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.BOTTOM; rightMargin = dp(2) })
+        bar.addView(infoRow)
+
+        val line = LinearLayout(this)
+        line.gravity = Gravity.CENTER_VERTICAL
+        position = time()
+        total = time()
+        total.gravity = Gravity.END
+        seek = SeekBar(this)
+        seek.max = 1000
+        seek.progressTintList = ColorStateList.valueOf(yellow)
+        seek.thumbTintList = ColorStateList.valueOf(yellow)
+        seek.progressBackgroundTintList = ColorStateList.valueOf(0xFF8E8E96.toInt())
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, value: Int, user: Boolean) {
+                if (user && player.duration > 0) position.text = clock(player.duration * value / 1000)
+            }
+            override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
+            override fun onStopTrackingTouch(s: SeekBar) {
+                dragging = false
+                if (player.duration > 0) player.seekTo(player.duration * s.progress / 1000)
+                showControls()
+            }
+        })
+        line.addView(position, LinearLayout.LayoutParams(dp(58), -2))
+        line.addView(seek, LinearLayout.LayoutParams(0, dp(36), 1f))
+        line.addView(total, LinearLayout.LayoutParams(dp(58), -2))
+        bar.addView(line)
+
+        val buttons = LinearLayout(this)
+        buttons.gravity = Gravity.CENTER_VERTICAL
+        fun add(v: View) = buttons.addView(v, LinearLayout.LayoutParams(dp(44), dp(44)))
+        playSmall = button(R.drawable.ic_play) { playPause() }
+        add(playSmall)
+        buttons.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        add(button(R.drawable.ic_info) {
+            if (full) { fullscreen(false); showInfo = true }
+            else showInfo = details.visibility != View.VISIBLE
+            render()
+        })
+        heart = button(R.drawable.ic_heart) { toggleFav() }
+        add(heart)
+        add(button(R.drawable.ic_cc) { chooseSubtitle() })
+        audioButton = button(R.drawable.ic_note) { if (audioTracks().isNotEmpty()) chooseAudio() }
+        audioButton.alpha = 0.4f
+        add(audioButton)
+        add(button(R.drawable.ic_clap) { videoMenu() })
+        fullButton = button(R.drawable.ic_full) { fullscreen(!full) }
+        add(fullButton)
+        bar.addView(buttons)
+        controls.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+        playBig = button(R.drawable.ic_play) { playPause() }
+        controls.addView(playBig, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER))
+        scaleButton = button(R.drawable.ic_scale) { chooseScale() }
+        scaleButton.setPadding(dp(6), dp(6), dp(6), dp(6))
+        controls.addView(scaleButton)
+
+        // Videoya dokununca kontroller açılır / kapanır.
+        val touch = View(this)
+        touch.setOnClickListener {
+            if (controls.visibility == View.VISIBLE) controls.visibility = View.GONE else showControls()
+        }
+        view.addView(touch, FrameLayout.LayoutParams(-1, -1))
+        view.addView(controls, FrameLayout.LayoutParams(-1, -1))
+        controls.setOnClickListener { controls.visibility = View.GONE }
+        layoutControls()
+        controls.post(tick)
+    }
+
+    // Dikey ekrandaki küçük oynatıcıda bilgi satırı ve orta düğme gizlenir.
+    private fun layoutControls() {
+        infoRow.visibility = if (full) View.VISIBLE else View.GONE
+        playBig.visibility = if (full) View.VISIBLE else View.GONE
+        val side = if (full) dp(20) else dp(6)
+        (bar.layoutParams as FrameLayout.LayoutParams).setMargins(side, 0, side, if (full) dp(16) else dp(4))
+        scaleButton.layoutParams = FrameLayout.LayoutParams(dp(48), dp(48),
+            Gravity.END or if (full) Gravity.BOTTOM else Gravity.TOP).apply {
+            setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(158) else 0)
+        }
+        fullButton.setImageResource(if (full) R.drawable.ic_full_exit else R.drawable.ic_full)
+        bar.requestLayout()
+    }
+
+    private fun clock(ms: Long): String {
+        val s = maxOf(0L, ms) / 1000
+        return String.format("%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    }
+
+    private fun updateControls() {
+        if (controls.visibility != View.VISIBLE) return
+        val icon = if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) R.drawable.ic_pause
+            else R.drawable.ic_play
+        playSmall.setImageResource(icon)
+        playBig.setImageResource(icon)
+        val length = player.duration          // canlı yayında süre bilinmez
+        val known = length > 0 && !player.isCurrentMediaItemLive
+        seek.isEnabled = known
+        if (!dragging) {
+            position.text = clock(player.currentPosition)
+            seek.progress = if (known) (player.currentPosition * 1000 / length).toInt() else 0
+        }
+        total.text = if (known) clock(length) else "CANLI"
+        remaining.text = if (known) clock(length - player.currentPosition) else ""
+        val c = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId } ?: return
+        videoName.text = c.name
+        videoGroup.text = c.group
+        val picture = c.logo?.let { images.get(it) }
+        if (picture != null) thumb.setImageBitmap(picture)
+        else { thumb.setImageDrawable(null); poster(thumb, c.logo) }
+    }
+
+    private fun playPause() {
+        if (player.playbackState == Player.STATE_ENDED) { player.seekTo(0); player.play() }
+        else if (player.playWhenReady) player.pause()
+        else { if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }
+    }
+
+    private fun tracksOf(type: Int) = player.currentTracks.groups
+        .filter { it.type == type }
+        .flatMap { g -> (0 until g.length).filter { g.isTrackSupported(it) }.map { g to it } }
+
+    private fun chooseSubtitle() {
+        val tracks = tracksOf(C.TRACK_TYPE_TEXT)
+        if (tracks.isEmpty()) return toast("Altyazı yok")
+        val names = listOf("Kapalı") + tracks.mapIndexed { n, (g, i) ->
+            val f = g.getTrackFormat(i)
+            f.label ?: f.language?.let { java.util.Locale(it).displayLanguage } ?: "Altyazı ${n + 1}"
+        }
+        val selected = tracks.indexOfFirst { (g, i) -> g.isTrackSelected(i) } + 1
+        AlertDialog.Builder(this).setTitle("Altyazı").setSingleChoiceItems(names.toTypedArray(), selected) { dialog, n ->
+            val b = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, n == 0)
+            if (n > 0) { val (g, i) = tracks[n - 1]; b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)) }
+            player.trackSelectionParameters = b.build()
+            dialog.dismiss()
+        }.show()
+    }
+
+    private fun videoMenu() {
+        AlertDialog.Builder(this).setTitle("Video").setItems(arrayOf("Görüntü kalitesi", "Oynatma hızı")) { _, i ->
+            if (i == 0) chooseQuality() else chooseSpeed()
+        }.show()
+    }
+
+    private fun chooseQuality() {
+        val tracks = tracksOf(C.TRACK_TYPE_VIDEO)
+        val names = listOf("Otomatik") + tracks.mapIndexed { n, (g, i) ->
+            val h = g.getTrackFormat(i).height
+            if (h > 0) "${h}p" else "Video ${n + 1}"
+        }
+        AlertDialog.Builder(this).setTitle("Görüntü kalitesi").setItems(names.toTypedArray()) { _, n ->
+            val b = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            if (n > 0) { val (g, i) = tracks[n - 1]; b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)) }
+            player.trackSelectionParameters = b.build()
+        }.show()
+    }
+
+    private fun chooseSpeed() {
+        val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        AlertDialog.Builder(this).setTitle("Oynatma hızı")
+            .setSingleChoiceItems(speeds.map { "${it}x" }.toTypedArray(), speeds.indexOf(player.playbackParameters.speed)) { d, n ->
+                player.setPlaybackSpeed(speeds[n])
+                d.dismiss()
+            }.show()
     }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -496,7 +738,7 @@ class MainActivity : Activity() {
             name.setLines(2)
             box.addView(name, LinearLayout.LayoutParams(-1, -2))
         } else {
-            val ep = if (eps != null) Regex("S(\\d+)E(\\d+)$").find(c.name) else null
+            val ep = if (eps != null) episodeOf(c.name) else null
             if (ep == null) {
                 val pic = ImageView(this)
                 poster(pic, c.logo)
@@ -504,8 +746,8 @@ class MainActivity : Activity() {
             }
             val texts = column()
             texts.setPadding(dp(14), 0, 0, 0)
-            texts.addView(label(mark + (ep?.let { "Bölüm " + it.groupValues[2] } ?: c.name), 16f, if (on) accent else fg))
-            val sub = ep?.let { "Sezon " + it.groupValues[1] } ?: c.group
+            texts.addView(label(mark + (ep?.let { "Bölüm ${it.number}" + if (it.title != "") " - ${it.title}" else "" } ?: c.name), 16f, if (on) accent else fg))
+            val sub = ep?.let { "Sezon ${it.season}" } ?: c.group
             texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim))
             box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -521,7 +763,57 @@ class MainActivity : Activity() {
     private var byTab = mapOf<Int, List<Ch>>()
     private fun itemsOf(t: Int): List<Ch> {
         if (cached !== all) { byTab = all.groupBy { kind(it) }; cached = all }
-        return byTab[t].orEmpty() + locals().filter { kind(it) == t }
+        val items = byTab[t].orEmpty() + locals().filter { kind(it) == t }
+        return if (t == 2) grouped(items) else items
+    }
+
+    private var groupedFrom: List<Ch>? = null
+    private var shows = listOf<Ch>()                  // her dizi için tek logo
+    private var showEps = mapOf<String, List<Ch>>()   // dizi -> bölümleri
+    private var showOf = mapOf<String, String>()      // bölüm linki -> dizi
+
+    // Aynı dizinin bölümlerini tek kayıtta toplar; liste değişmedikçe yeniden hesaplanmaz.
+    private fun grouped(items: List<Ch>): List<Ch> {
+        if (items == groupedFrom) return shows
+        val out = LinkedHashMap<String, Ch>()
+        val found = HashMap<String, MutableList<Pair<Ch, Ep>>>()
+        val owner = HashMap<String, String>()
+        for (c in items) {
+            val ep = if (c.url.startsWith("series:")) null else episodeOf(c.name)
+            if (ep == null) { out[c.url] = c; continue }
+            val id = "show:" + c.group + "|" + ep.show.lowercase()
+            val show = out[id]
+            if (show == null) out[id] = Ch(ep.show, id, c.group, logo = c.logo)
+            else if (show.logo == null && c.logo != null) out[id] = show.copy(logo = c.logo)
+            found.getOrPut(id) { mutableListOf() }.add(c to ep)
+            owner[c.url] = id
+        }
+        showEps = found.mapValues { (_, list) ->
+            list.sortedWith(compareBy({ it.second.season }, { it.second.number })).map { it.first }
+        }
+        showOf = owner
+        shows = out.values.toList()
+        groupedFrom = items
+        return shows
+    }
+
+    private fun isShow(c: Ch) = c.url.startsWith("show:") || c.url.startsWith("series:")
+
+    // Tek sezon varsa bölümler doğrudan, birden çoksa sezon seçildikten sonra listelenir.
+    private fun openSeries(show: Ch, found: List<Ch>) {
+        val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
+        fun open(list: List<Ch>) {
+            if (eps == null) spot = grid.firstVisiblePosition
+            series = show
+            eps = list
+            render()
+            grid.setSelection(0)
+            slide(1)
+        }
+        if (seasons.size <= 1) return open(found)
+        val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(show.name)
+            .setItems(names) { _, i -> open(seasons.values.elementAt(i)) }.show()
     }
 
     private fun kind(c: Ch): Int {
@@ -558,7 +850,10 @@ class MainActivity : Activity() {
                     items.groupingBy { it.group }.eachCount().map { tile(it.key, it.value) }
             }
             group == ALL -> items
-            group == RECENT -> { val byUrl = items.associateBy { it.url }; recent().mapNotNull { byUrl[it] } }
+            group == RECENT -> {
+                val byUrl = items.associateBy { it.url }
+                recent().mapNotNull { byUrl[if (tab == 2) showOf[it] ?: it else it] }.distinct()
+            }
             group == FAVS -> items.filter { it.url in fav }
             else -> items.filter { it.group == group }
         }
@@ -601,7 +896,8 @@ class MainActivity : Activity() {
             c == null -> return
             c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
-            else -> play(c, rows.filterNotNull().filter { it.url != "" && !it.url.startsWith("series:") })
+            c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
+            else -> play(c, rows.filterNotNull().filter { it.url != "" && !isShow(it) })
         }
     }
 
@@ -616,7 +912,11 @@ class MainActivity : Activity() {
             infoUrl = null
             if (full) setFull(false)
             requestedOrientation = -1
-        } else if (eps != null) eps = null
+        } else if (eps != null) {
+            eps = null
+            render()
+            grid.setSelection(spot)
+        }
         else if (search.text.isNotEmpty()) search.setText("")
         else group = null
         render()
@@ -778,6 +1078,7 @@ class MainActivity : Activity() {
         player.prepare()
         player.play()
         view.visibility = View.VISIBLE
+        showControls()
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString("recent", (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
@@ -797,7 +1098,8 @@ class MainActivity : Activity() {
         val watched = c.url in set("seen")
         val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir",
             if (watched) "İzlendi işaretini kaldır" else "İzlendi işaretle")
-        AlertDialog.Builder(this).setTitle(c.name).setItems(names) { _, i ->
+        val shown = if (isShow(c)) arrayOf(names[0]) else names
+        AlertDialog.Builder(this).setTitle(c.name).setItems(shown) { _, i ->
             when (i) {
                 0 -> { prefs.edit().putStringSet("fav", if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
                 1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
@@ -892,12 +1194,7 @@ class MainActivity : Activity() {
                 found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group, logo = show.logo))
             }
         }
-        runOnUiThread {
-            val seasons = found.groupBy { it.name.substringAfterLast(" S").substringBefore("E") }
-            val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
-            AlertDialog.Builder(this).setTitle(show.name)
-                .setItems(names) { _, i -> this@MainActivity.series = show; this@MainActivity.eps = seasons.values.elementAt(i); render(); grid.setSelection(0) }.show()
-        }
+        runOnUiThread { openSeries(show, found) }
     }
 
     private fun background(job: () -> Unit) {
@@ -990,10 +1287,16 @@ class MainActivity : Activity() {
         view.post { applyScale() }
         header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
-        window.decorView.systemUiVisibility = if (on) 0x1006 else 0
+        // Tam ekranda çentik / ön kamera şeridi de kullanılır.
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        }
+        window.decorView.systemUiVisibility = if (on) 0x1706 else 0
         view.layoutParams.height = if (on) -1 else
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
+        layoutControls()
     }
 
     override fun onConfigurationChanged(c: Configuration) {
@@ -1017,6 +1320,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        controls.removeCallbacks(tick)
         player.release()
         pool.shutdownNow()
         turns.disable()

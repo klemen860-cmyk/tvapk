@@ -2,7 +2,7 @@ plugins { id "com.android.application"; id "org.jetbrains.kotlin.android" }
 android {
     namespace "com.turkvid.player"
     compileSdk 34
-    defaultConfig { applicationId "com.turkvid.player"; minSdk 24; targetSdk 34; versionCode 6; versionName "1.5" }
+    defaultConfig { applicationId "com.turkvid.player"; minSdk 24; targetSdk 34; versionCode 9; versionName "1.8" }
     // İmza anahtarı ve şifresi GitHub Secrets'tan gelir, depoya yazılmaz.
     signingConfigs {
         debug {
