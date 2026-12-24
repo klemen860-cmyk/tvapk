@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var header: LinearLayout
     private lateinit var tabs: LinearLayout
     private lateinit var title: TextView
+    private lateinit var brand: ImageView
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
@@ -149,8 +150,12 @@ class MainActivity : Activity() {
         back = icon("←") { goBack() }
         title = label("", 22f, fg)
         title.setSingleLine()
-        title.setPadding(dp(16), 0, 0, 0)
+        title.setPadding(dp(10), 0, 0, 0)
+        title.ellipsize = TextUtils.TruncateAt.END
         header.addView(back)
+        brand = ImageView(this)
+        brand.setImageResource(R.drawable.ic_launcher)
+        header.addView(brand, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(12) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         find = control(R.drawable.ic_search).apply {
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
@@ -525,6 +530,8 @@ class MainActivity : Activity() {
         grid.numColumns = if (home) 2 else listOf(1, 3, 2, 2)[mode()]
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
         title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
+        brand.visibility = if (home && !page) View.VISIBLE else View.GONE
+        title.textSize = if (home && !page) 20f else 22f
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
         find.visibility = if (page) View.GONE else View.VISIBLE
