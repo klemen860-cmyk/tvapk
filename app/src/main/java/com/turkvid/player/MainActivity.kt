@@ -144,6 +144,7 @@ class MainActivity : Activity() {
     private var allEps = listOf<Ch>()         // açık dizinin bütün sezonları
     private var full = false
     @Volatile private var headers = mapOf("User-Agent" to UA)
+    @Volatile private var ownRef = false      // Referer listede elle verilmiş mi
     private val tried = HashMap<String, MutableSet<String>>()
 
     override fun onCreate(state: Bundle?) {
@@ -151,7 +152,7 @@ class MainActivity : Activity() {
             else android.R.style.Theme_Material_NoActionBar)
         super.onCreate(state)
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
-        val http = ResolvingDataSource.Factory(web) { it.withAdditionalHeaders(headers) }
+        val http = ResolvingDataSource.Factory(web) { follow(it) }
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))).build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -1458,8 +1459,35 @@ class MainActivity : Activity() {
         }
     }
 
+    // Xtream linki başka bir siteye yönlenirse Referer o sitenin adresi olmalıdır
+    // (yoksa sunucu 404 döner). Yönlendirme burada izlenir; ağ iş parçacığında çalışır.
+    private fun follow(spec: androidx.media3.datasource.DataSpec): androidx.media3.datasource.DataSpec {
+        val sent = headers
+        val start = spec.uri.toString()
+        if (!start.startsWith("http") || !("/series/" in start || "/movie/" in start))
+            return spec.withAdditionalHeaders(sent)
+        var url = start
+        runCatching {
+            for (hop in 1..5) {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 8000
+                c.readTimeout = 8000
+                sent.forEach { (k, v) -> c.setRequestProperty(k, v) }
+                val next = if (c.responseCode in 300..399) c.getHeaderField("Location") else null
+                c.disconnect()
+                url = URL(URL(url), next ?: break).toString()
+            }
+        }
+        if (url == start) return spec.withAdditionalHeaders(sent)
+        val u = Uri.parse(url)
+        if (!ownRef) headers = sent + ("Referer" to "${u.scheme}://${u.authority}/")   // alt linkler için de
+        return spec.withUri(u).withAdditionalHeaders(headers)
+    }
+
     private fun useHeaders(url: String?) {
         val c = queue.firstOrNull { it.url == url } ?: return
+        ownRef = c.ref != null
         val u = Uri.parse(c.url)
         headers = mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
     }
