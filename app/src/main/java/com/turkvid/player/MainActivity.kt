@@ -148,6 +148,7 @@ class MainActivity : Activity() {
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else o.positionMs)
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                failure.visibility = View.GONE
                 useHeaders(item?.mediaId)
                 showPlaying(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
@@ -160,6 +161,7 @@ class MainActivity : Activity() {
                 updateControls()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) failure.visibility = View.GONE
                 if (state == Player.STATE_ENDED) {
                     val url = player.currentMediaItem?.mediaId
                     seen(url, true)
@@ -171,7 +173,7 @@ class MainActivity : Activity() {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
             }
             override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
-            override fun onPlayerError(error: PlaybackException) = retry(error)
+            override fun onPlayerError(error: PlaybackException) = retry()
         })
 
         view = PlayerView(this)
@@ -306,6 +308,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var hint: TextView
+    private lateinit var failure: TextView
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
     private val hideHint = Runnable { hint.visibility = View.GONE }
 
@@ -520,6 +523,10 @@ class MainActivity : Activity() {
         hint.gravity = Gravity.CENTER
         hint.maxLines = 2
         view.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        failure = label("Oynatılamadı", 18f, 0xFFFFFFFF.toInt())
+        failure.gravity = Gravity.CENTER
+        failure.visibility = View.GONE
+        view.addView(failure, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         layoutControls()
         controls.post(tick)
     }
@@ -1343,7 +1350,7 @@ class MainActivity : Activity() {
     }
 
     // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
-    private fun retry(error: PlaybackException) {
+    private fun retry() {
         val item = player.currentMediaItem ?: return
         val done = tried.getOrPut(item.mediaId) { mutableSetOf() }
         val next = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
@@ -1358,44 +1365,8 @@ class MainActivity : Activity() {
             player.prepare()
             player.play()
         } else {
-            val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            diagnose(item.mediaId, if (http != null) "HTTP $http" else error.errorCodeName)
-        }
-    }
-
-    // Sunucunun gerçekte ne gönderdiğini göster (kullanıcı adı ve şifre gizlenir).
-    private fun diagnose(url: String, error: String) {
-        val sent = headers
-        thread {
-            var info = runCatching {
-                var next = URL(url)
-                var c: HttpURLConnection
-                var code: Int
-                var hops = 0
-                while (true) {
-                    c = next.openConnection() as HttpURLConnection
-                    sent.forEach { c.setRequestProperty(it.key, it.value) }
-                    c.connectTimeout = 15000
-                    c.readTimeout = 15000
-                    code = c.responseCode
-                    val to = c.getHeaderField("Location")
-                    if (code !in 300..399 || to == null || hops++ >= 5) break
-                    next = URL(next, to)
-                }
-                val buf = ByteArray(200)
-                val stream = if (code < 400) c.inputStream else c.errorStream
-                val n = stream?.use { it.read(buf) } ?: 0
-                "HTTP $code\nTür: ${c.contentType}\nSon adres: ${c.url}\n\nİlk veri:\n" +
-                    String(buf, 0, maxOf(0, n), Charsets.ISO_8859_1)
-            }.getOrElse { "Bağlantı kurulamadı: ${it.javaClass.simpleName} ${it.message}" }
-            for (key in listOf("user", "pass")) {
-                val secret = prefs.getString(key, "")!!
-                if (secret != "") info = info.replace("/$secret/", "/***/").replace("=$secret", "=***")
-            }
-            runOnUiThread {
-                if (!isFinishing) AlertDialog.Builder(this).setTitle("Oynatılamadı")
-                    .setMessage("$error\n\n$info").setPositiveButton("TAMAM", null).show()
-            }
+            controls.visibility = View.GONE
+            failure.visibility = View.VISIBLE          // pencere açılmaz, yazı video alanında görünür
         }
     }
 
@@ -1405,6 +1376,7 @@ class MainActivity : Activity() {
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
+        failure.visibility = View.GONE
         useHeaders(c.url)
         val items = queue.map { media(it.url) }
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
