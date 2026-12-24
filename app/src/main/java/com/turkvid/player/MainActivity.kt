@@ -1394,6 +1394,8 @@ class MainActivity : Activity() {
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString(recentName, (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
+        if (askFor == c.url) resumeDialog(c)
+        askFor = null
     }
 
     private fun save(item: MediaItem?, pos: Long) {
@@ -1569,15 +1571,28 @@ class MainActivity : Activity() {
     // Bölümse dizinin diğer bölümleri de sıraya alınır; sonraki bölüme geçilebilsin.
     private fun openResume(c: Ch): Unit = askResume(c) { continueWith(c) }
 
-    // Yarım kalmış film / bölüm seçilince nereden başlanacağını sorar.
+    // Yarım kalmış film / bölüm seçilince oynatıcı açıldıktan sonra sorulur.
+    private var askFor: String? = null
+
     private fun askResume(c: Ch, start: () -> Unit) {
-        val pos = prefs.getLong("pos:" + c.url, 0)
-        if (kind(c) == 3 || pos <= 10_000 || c.url == player.currentMediaItem?.mediaId) return start()
-        val choices = arrayOf("Kaldığı yerden devam et  (${clock(pos)})", "Baştan başla")
-        AlertDialog.Builder(this).setTitle(c.name).setItems(choices) { _, i ->
-            if (i == 1) prefs.edit().remove("pos:" + c.url).apply()
-            start()
-        }.show()
+        val half = kind(c) != 3 && prefs.getLong("pos:" + c.url, 0) > 10_000 &&
+            c.url != player.currentMediaItem?.mediaId
+        askFor = if (half) c.url else null
+        start()
+    }
+
+    private fun resumeDialog(c: Ch) {
+        player.pause()                       // cevap verilene kadar bekler
+        val dialog = AlertDialog.Builder(this).setTitle(c.name)
+            .setItems(arrayOf("Kaldığı Yerden Devam Et", "Baştan Başla")) { _, i ->
+                if (i == 1) {
+                    prefs.edit().remove("pos:" + c.url).apply()
+                    player.seekTo(0)
+                }
+                player.play()
+            }.setOnCancelListener { player.play() }.create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.show()
     }
 
     private fun continueWith(c: Ch) {
