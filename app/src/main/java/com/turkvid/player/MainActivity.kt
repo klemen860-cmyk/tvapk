@@ -59,6 +59,22 @@ fun episodeOf(name: String): Ep? {
     return Ep(show, m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toInt(), title)
 }
 
+// "TR: Film Adı (2024) 1080p Dublaj" gibi adlardan TMDb'de denenecek (ad, yıl) çiftleri.
+private val noise = Regex("(?<![\\p{L}\\d])(4K|UHD|FHD|HD|SD|2160p|1080p|720p|480p|WEB-?DL|WEBRip|BluRay|HDRip|x26[45]|HEVC|" +
+    "T[üÜ]rk[çÇ]e|Dublaj|Altyaz[ıi]l?[ıi]?|TR)(?![\\p{L}\\d])", RegexOption.IGNORE_CASE)
+
+fun searchTitles(name: String): List<Pair<String, String?>> {
+    var t = name.replace(Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*"), "").substringBefore("|")
+    if (!t.contains(' ')) t = t.replace('.', ' ').replace('_', ' ')
+    val inside = Regex("[(\\[]((?:19|20)\\d\\d)[)\\]]").find(t)?.groupValues?.get(1)
+    t = t.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ").replace(noise, " ")
+        .replace(Regex("\\s+"), " ").trim(' ', '-', ':', '.', '_')
+    if (t == "") return listOf()
+    if (inside != null) return listOf(t to inside, t to null)
+    val last = Regex("^(.+?)[ \\-]+((?:19|20)\\d\\d)$").find(t) ?: return listOf(t to null)
+    return listOf(last.groupValues[1] to last.groupValues[2], t to null)
+}
+
 private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
     val meta: Map<String, Pair<Double, Long>>, val tab: Int)
 
@@ -424,9 +440,8 @@ class MainActivity : Activity() {
         add(playSmall)
         buttons.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         add(button(R.drawable.ic_info) {
-            if (full) { fullscreen(false); showInfo = true }
-            else showInfo = details.visibility != View.VISIBLE
-            render()
+            if (full) openSheet()
+            else { showInfo = details.visibility != View.VISIBLE; render() }
         })
         heart = button(R.drawable.ic_heart) { toggleFav() }
         add(heart)
@@ -664,45 +679,167 @@ class MainActivity : Activity() {
         render()
     }
 
+    private var sheet: FrameLayout? = null                      // tam ekran bilgi paneli
+    private var sheetBody: ScrollView? = null
+    private var shownInfo: Triple<Ch, JSONObject, String>? = null
+    private val tmdbCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun loadInfo(c: Ch) {
         infoUrl = c.url
         val target = series?.takeIf { eps != null } ?: c
         fill(target, JSONObject())
-        val id = key(target) ?: return
-        thread { runCatching {
-            val action = if (id.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
-            val j = JSONObject(api(action + id.drop(2))).getJSONObject("info")
-            runOnUiThread { if (infoUrl == c.url) fill(target, j) }
-        } }
+        val id = key(target)
+        val type = if (kind(c) == 3) null else if (target.url.startsWith("series:") ||
+            target.url.startsWith("show:") || kind(c) == 2) "tv" else "movie"
+        val name = if (type == "tv") episodeOf(target.name)?.show ?: target.name else target.name
+        val apiKey = prefs.getString("tmdb", "")!!
+        thread {
+            val j = id?.let { runCatching {
+                val action = if (it.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
+                JSONObject(api(action + it.drop(2))).getJSONObject("info")
+            }.getOrNull() } ?: JSONObject()
+            fun publish(note: String) {
+                val copy = JSONObject(j.toString())
+                runOnUiThread { if (infoUrl == c.url) fill(target, copy, note) }
+            }
+            publish("")
+            if (apiKey == "" || type == null) return@thread
+            val fields = listOf(listOf("genre"), listOf("rating"), listOf("plot", "description"), listOf("director"),
+                listOf("cast", "actors"), listOf("releasedate", "releaseDate", "release_date"))
+            val missing = fields.filter { keys -> keys.all { value(j, it) == "" || (it == "rating" && value(j, it).toDoubleOrNull() == 0.0) } }
+            if (missing.isEmpty() && target.logo != null) return@thread
+            publish("TMDb'den bilgi alınıyor...")
+            runCatching {
+                val found = tmdb(apiKey, type, name)
+                if (found == null) publish("TMDb'de bulunamadı")
+                else {
+                    for (keys in missing) value(found, keys[0]).let { if (it != "") j.put(keys[0], it) }
+                    j.put("poster", value(found, "poster"))
+                    publish("Eksik bilgiler TMDb'den tamamlandı. Bu ürün TMDB API'sini kullanır ancak TMDB tarafından onaylanmamıştır.")
+                }
+            }.onFailure {
+                publish(if (it is SecurityException) "TMDb API anahtarı geçersiz" else "TMDb'ye bağlanılamadı")
+            }
+        }
     }
 
-    private fun fill(c: Ch, j: JSONObject) {
-        val frame = FrameLayout(this)
-        val pic = ImageView(this)
-        pic.alpha = 0.4f
-        poster(pic, c.logo)
-        if (c.logo != null) frame.addView(pic, FrameLayout.LayoutParams(dp(150), dp(220), Gravity.END).apply { setMargins(0, dp(16), dp(16), 0) })
-        val text = column()
-        text.setPadding(dp(20), dp(12), dp(20), dp(20))
-        fun add(head: String, vararg keys: String, fallback: String = "") {
-            val value = keys.map { j.optString(it) }.firstOrNull { it != "" && it != "null" } ?: fallback
-            if (value == "") return
-            text.addView(label(head, 16f, fg).apply { setTypeface(null, 1); setPadding(0, dp(12), 0, dp(4)) })
-            text.addView(label(value, 15f, fg))
+    private fun value(j: JSONObject, k: String) = j.optString(k).let { if (it == "null") "" else it }
+
+    private fun tmdbGet(apiKey: String, path: String): JSONObject {
+        val token = apiKey.startsWith("eyJ")            // uzun "okuma erişim anahtarı" da kabul edilir
+        val auth = if (token) "" else "&api_key=" + URLEncoder.encode(apiKey, "UTF-8")
+        val c = URL("https://api.themoviedb.org/3/$path$auth").openConnection() as HttpURLConnection
+        if (token) c.setRequestProperty("Authorization", "Bearer $apiKey")
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        if (c.responseCode == 401) throw SecurityException()
+        return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+    }
+
+    // TMDb kaydını, sunucu bilgisiyle aynı alan adlarına çevirir.
+    private fun tmdb(apiKey: String, type: String, name: String): JSONObject? {
+        tmdbCache["$type:$name"]?.let { return JSONObject(it) }
+        var id = 0
+        for ((title, year) in searchTitles(name)) {
+            val filter = year?.let { (if (type == "tv") "&first_air_date_year=" else "&year=") + it } ?: ""
+            val results = tmdbGet(apiKey, "search/$type?language=tr-TR&query=${URLEncoder.encode(title, "UTF-8")}$filter")
+                .getJSONArray("results")
+            if (results.length() > 0) { id = results.getJSONObject(0).getInt("id"); break }
         }
+        if (id == 0) return null
+        val d = tmdbGet(apiKey, "$type/$id?language=tr-TR&append_to_response=credits")
+        fun names(a: JSONArray?, max: Int, job: String? = null) = (0 until (a?.length() ?: 0))
+            .map { a!!.getJSONObject(it) }.filter { job == null || it.optString("job") == job }
+            .take(max).joinToString(", ") { it.optString("name") }
+        var plot = value(d, "overview")
+        if (plot == "") plot = value(tmdbGet(apiKey, "$type/$id?language=en-US"), "overview")
+        val credits = d.optJSONObject("credits")
+        val score = d.optDouble("vote_average", 0.0)
+        val out = JSONObject()
+            .put("genre", names(d.optJSONArray("genres"), 5))
+            .put("rating", if (score > 0) (Math.round(score * 10) / 10.0).toString() else "")
+            .put("plot", plot)
+            .put("director", if (type == "tv") names(d.optJSONArray("created_by"), 3)
+                else names(credits?.optJSONArray("crew"), 3, "Director"))
+            .put("cast", names(credits?.optJSONArray("cast"), 8))
+            .put("releasedate", value(d, if (type == "tv") "first_air_date" else "release_date"))
+            .put("poster", value(d, "poster_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w342$it" })
+        tmdbCache["$type:$name"] = out.toString()
+        return out
+    }
+
+    private fun fill(c: Ch, j: JSONObject, note: String = "") {
+        shownInfo = Triple(c, j, note)
+        val body = sheetBody
+        if (body != null) {                 // tam ekran paneli her zaman koyu
+            body.removeAllViews()
+            body.addView(infoView(c, j, note, 0xFFFFFFFF.toInt(), true))
+        } else {
+            details.removeAllViews()
+            details.addView(infoView(c, j, note, fg, false))
+        }
+    }
+
+    private fun infoView(c: Ch, j: JSONObject, note: String, color: Int, inSheet: Boolean): View {
+        val row = LinearLayout(this)
+        val text = column()
+        text.setPadding(dp(20), dp(12), dp(16), dp(20))
+        fun add(head: String, vararg keys: String, fallback: String = "") {
+            val found = keys.map { value(j, it) }.firstOrNull { it != "" } ?: fallback
+            if (found == "") return
+            text.addView(label(head, 16f, color).apply { setTypeface(null, 1); setPadding(0, dp(12), 0, dp(4)) })
+            text.addView(label(found, 15f, color))
+        }
+        if (inSheet) text.addView(label(c.name, 20f, color).apply { setTypeface(null, 1) })
         add("Tür", "genre", fallback = c.group)
-        val score = j.optString("rating").toDoubleOrNull() ?: meta[key(c)]?.first ?: 0.0
+        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
         if (score > 0) {
-            val full = Math.round(score / 2).toInt().coerceIn(0, 5)
-            text.addView(label("★".repeat(full) + "☆".repeat(5 - full) + "  ($score)", 22f, accent))
+            val stars = Math.round(score / 2).toInt().coerceIn(0, 5)
+            text.addView(label("★".repeat(stars) + "☆".repeat(5 - stars) + "  ($score)", 22f, accent))
         }
         add("Açıklama", "plot", "description")
         add("Yönetmen", "director")
         add("Oyuncular", "cast", "actors")
         add("Yayınlanma tarihi", "releasedate", "releaseDate", "release_date")
-        frame.addView(text)
-        details.removeAllViews()
-        details.addView(frame)
+        if (note != "") text.addView(label(note, 11f, dim).apply { setPadding(0, dp(16), 0, 0) })
+        row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        val url = c.logo ?: value(j, "poster").ifEmpty { null }
+        if (url != null) {
+            val pic = ImageView(this)
+            poster(pic, url)
+            row.addView(pic, LinearLayout.LayoutParams(dp(110), dp(165)).apply { setMargins(0, dp(16), dp(16), 0) })
+        }
+        return row
+    }
+
+    // Tam ekrandan çıkmadan, video oynarken sağda açılan bilgi paneli.
+    private fun openSheet() {
+        closeSheet()
+        controls.visibility = View.GONE
+        val shade = FrameLayout(this)
+        shade.setOnClickListener { closeSheet() }
+        val box = FrameLayout(this)
+        box.setBackgroundColor(0xE61A1A20.toInt())
+        box.isClickable = true
+        val body = ScrollView(this)
+        box.addView(body, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(40) })
+        val close = label("✕", 22f, 0xFFFFFFFF.toInt())
+        close.gravity = Gravity.CENTER
+        close.setOnClickListener { closeSheet() }
+        box.addView(close, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply { rightMargin = dp(20) })
+        shade.addView(box, FrameLayout.LayoutParams(view.width * 6 / 10, -1, Gravity.END))
+        view.addView(shade, FrameLayout.LayoutParams(-1, -1))
+        sheet = shade
+        sheetBody = body
+        shownInfo?.let { fill(it.first, it.second, it.third) }
+    }
+
+    private fun closeSheet() {
+        val open = sheet ?: return
+        view.removeView(open)
+        sheet = null
+        sheetBody = null
+        shownInfo?.let { fill(it.first, it.second, it.third) }
     }
 
     private var redrawing = false
@@ -779,9 +916,9 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema")
+        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
-            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); else -> toggleTheme() }
+            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); else -> askTmdb() }
         }.show()
     }
 
@@ -988,6 +1125,7 @@ class MainActivity : Activity() {
     // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
     private fun goBack() {
         if (view.visibility == View.VISIBLE) {
+            closeSheet()
             save(player.currentMediaItem, player.currentPosition)
             player.stop()
             player.clearMediaItems()
@@ -1050,6 +1188,7 @@ class MainActivity : Activity() {
     // Afiş: arka planda indirilir, küçültülüp bellekte tutulur.
     private fun poster(v: ImageView, url: String?) {
         v.setBackgroundColor(0x33888888)
+        v.tag = url
         if (url == null || !url.startsWith("http")) return
         images.get(url)?.let { v.setImageBitmap(it); return }
         if (!loading.add(url)) return
@@ -1071,6 +1210,7 @@ class MainActivity : Activity() {
             if (loaded != null) runOnUiThread {
                 images.put(url, loaded)
                 loading.remove(url)
+                if (v.tag == url) v.setImageBitmap(loaded)
                 if (!redrawing) {
                     redrawing = true
                     grid.postDelayed({ redrawing = false; list.notifyDataSetChanged() }, 250)
@@ -1203,7 +1343,17 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun ask(title: String, hints: List<String>, keys: List<String>, done: (List<String>) -> Unit) {
+    private fun askTmdb() = ask("TMDb API anahtarı (boş bırakılırsa kapalı)", listOf("API anahtarı"), listOf("tmdb"), "KAYDET") { v ->
+        tmdbCache.clear()
+        if (v[0] == "") toast("TMDb kapatıldı")
+        else thread {
+            val message = runCatching { tmdbGet(v[0], "configuration?language=tr-TR"); "TMDb anahtarı çalışıyor" }
+                .getOrElse { if (it is SecurityException) "TMDb API anahtarı geçersiz" else "Kaydedildi, ancak TMDb'ye bağlanılamadı" }
+            runOnUiThread { toast(message) }
+        }
+    }
+
+    private fun ask(title: String, hints: List<String>, keys: List<String>, ok: String = "YÜKLE", done: (List<String>) -> Unit) {
         val box = column()
         val fields = hints.indices.map { i -> EditText(this).apply {
             hint = hints[i]
@@ -1212,7 +1362,7 @@ class MainActivity : Activity() {
             if (keys[i] == "pass") inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             box.addView(this)
         } }
-        AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton("YÜKLE") { _, _ ->
+        AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton(ok) { _, _ ->
             val v = fields.map { it.text.toString().trim() }
             val e = prefs.edit()
             keys.indices.forEach { e.putString(keys[it], v[it]) }
@@ -1381,6 +1531,7 @@ class MainActivity : Activity() {
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
         layoutControls()
+        if (!on) closeSheet()
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
     }
 
@@ -1392,6 +1543,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            sheet != null -> closeSheet()
             full -> fullscreen(false)
             view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
             else -> super.onBackPressed()
