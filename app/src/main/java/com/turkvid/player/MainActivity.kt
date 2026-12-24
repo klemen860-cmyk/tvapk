@@ -58,7 +58,11 @@ private val episodePatterns = listOf(
     "(?<!\\p{L})()B[öo]l[üu]m *(\\d{1,4})",
 ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
-fun episodeOf(name: String): Ep? {
+// Bölüm adına eklenen puan yazısı: "IMDb ⭐8.1", "(IMDB: 7,9)", "★ 8"
+private val scoreText = Regex("[ \\-|(\\[]*(IMDb *:? *[⭐★]?\uFE0F?|[⭐★]\uFE0F?) *\\d{1,2}([.,]\\d)?(/10)?[)\\]]?", RegexOption.IGNORE_CASE)
+
+fun episodeOf(raw: String): Ep? {
+    val name = raw.replace(scoreText, "")
     val m = episodePatterns.firstNotNullOfOrNull { it.find(name) } ?: return null
     val show = name.substring(0, m.range.first).trim(' ', '-', '_', '.', '|', ':', '(', '[')
     if (show == "") return null
@@ -81,6 +85,12 @@ fun searchTitles(name: String): List<Pair<String, String?>> {
     val last = Regex("^(.+?)[ \\-]+((?:19|20)\\d\\d)$").find(t) ?: return listOf(t to null)
     return listOf(last.groupValues[1] to last.groupValues[2], t to null)
 }
+
+// Aynı bölümün tekrar eden kayıtlarından adı en sade olanı bırakır.
+// Adında farklı bir açıklama (Dublaj, Altyazılı...) olanlar ayrı kalır.
+fun uniqueEpisodes(list: List<Ch>): List<Ch> = list.sortedBy { it.name.length }
+    .distinctBy { c -> episodeOf(c.name)?.let { "${it.season}|${it.number}|${it.title.lowercase()}" } ?: c.url }
+    .sortedWith(compareBy({ episodeOf(it.name)?.season ?: 1 }, { episodeOf(it.name)?.number ?: 0 }))
 
 private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
     val meta: Map<String, Pair<Double, Long>>, val tab: Int)
@@ -1095,9 +1105,10 @@ class MainActivity : Activity() {
 
     // Tek sezon varsa bölümler doğrudan, birden çoksa sezon seçildikten sonra listelenir.
     private fun openSeries(show: Ch, found: List<Ch>) {
-        val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
+        val unique = uniqueEpisodes(found)
+        val seasons = unique.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
         fun open(list: List<Ch>) {
-            allEps = found.sortedWith(compareBy({ episodeOf(it.name)?.season ?: 1 }, { episodeOf(it.name)?.number ?: 0 }))
+            allEps = unique
             if (eps == null) seriesSpot = spot()
             series = show
             eps = list
@@ -1105,7 +1116,7 @@ class MainActivity : Activity() {
             grid.setSelection(0)
             slide(1)
         }
-        if (seasons.size <= 1) return open(found)
+        if (seasons.size <= 1) return open(unique)
         val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
         AlertDialog.Builder(this).setTitle(show.name)
             .setItems(names) { _, i -> open(seasons.values.elementAt(i)) }.show()
@@ -1599,7 +1610,14 @@ class MainActivity : Activity() {
 
     private fun continueWith(c: Ch) {
         if (kind(c) != 2) return play(c, resumeItems())
-        fun start(all: List<Ch>) {
+        fun start(found: List<Ch>) {
+            // Kayıtlı link elenen bir kopyaysa aynı bölümün yerine o konur.
+            val wanted = episodeOf(c.name)
+            var all = uniqueEpisodes(found)
+            if (all.none { it.url == c.url }) all = all.map {
+                val e = episodeOf(it.name)
+                if (e?.season == wanted?.season && e?.number == wanted?.number) c else it
+            }
             val here = all.firstOrNull { it.url == c.url }
             if (here == null) return play(c, listOf(c))
             allEps = all
