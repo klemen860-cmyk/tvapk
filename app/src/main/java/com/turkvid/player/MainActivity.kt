@@ -30,6 +30,7 @@ import androidx.media3.ui.PlayerView
 import org.json.*
 import java.io.File
 import java.net.*
+import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null)
@@ -39,6 +40,10 @@ const val LOCAL = "YEREL DOSYALAR"
 const val ALL = "Tümü"
 const val RECENT = "Son izlenen"
 const val FAVS = "★ FAVORİLER"
+const val RESUME = "İzlemeye devam et"
+
+// Yarım kalan film / bölüm: kendi başına oynatılabilecek kadar bilgi saklanır.
+private class Watch(val ch: Ch, val pos: Long, val dur: Long, val list: Int, val show: String)
 
 // Bölüm adından dizi adı, sezon ve bölüm numarası: "Ad S01 E02", "Ad 1. Sezon 2. Bölüm", "Ad 5. Bölüm".
 data class Ep(val show: String, val season: Int, val number: Int, val title: String)
@@ -80,10 +85,13 @@ private class Kept(val all: List<Ch>, val byTab: Map<Int, List<Ch>>?,
 
 class MainActivity : Activity() {
     companion object { private var pending: Pair<List<Ch>, Ch>? = null
-        private var kept: Kept? = null }   // tema değişince oynatmayı sürdür
-    private val images = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
+        private var kept: Kept? = null     // tema değişince oynatmayı sürdür
+        // Afiş belleği: tema değişse de silinmez.
+        private val images = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        } }
+    private val failed = HashMap<String, Long>()      // inemeyen afiş -> zamanı
+    private val posterDir by lazy { File(cacheDir, "posters").apply { mkdirs() } }
     private val pool = Executors.newFixedThreadPool(4)
     private val loading = HashSet<String>()
     private lateinit var player: ExoPlayer
@@ -118,6 +126,7 @@ class MainActivity : Activity() {
     private var tab = 3
     private var queue = listOf<Ch>()
     private var lineup = listOf<Ch>()         // oynatmanın başlatıldığı listenin tamamı
+    private var allEps = listOf<Ch>()         // açık dizinin bütün sezonları
     private var full = false
     @Volatile private var headers = mapOf("User-Agent" to UA)
     private val tried = HashMap<String, MutableSet<String>>()
@@ -155,6 +164,7 @@ class MainActivity : Activity() {
                     val url = player.currentMediaItem?.mediaId
                     seen(url, true)
                     prefs.edit().remove("pos:$url").apply()
+                    unwatch(url)
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
@@ -244,6 +254,7 @@ class MainActivity : Activity() {
         setContentView(root)
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
+        pool.execute { runCatching { trimPosters() } }
         val old = kept
         kept = null
         if (old != null) {
@@ -252,10 +263,10 @@ class MainActivity : Activity() {
             tab = old.tab
             old.byTab?.let { byTab = it; cached = all }
         } else {
-            runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
+            runCatching { all = parse(File(filesDir, listFile()).readText()) }
             runCatching { readMeta() }
             refreshMeta()
-            val saved = File(filesDir, "liste.m3u")
+            val saved = File(filesDir, listFile())
             if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
         }
         render()
@@ -327,14 +338,23 @@ class MainActivity : Activity() {
         window.attributes = window.attributes.apply { screenBrightness = value }
     }
 
-    // Canlı yayında önceki / sonraki kanal; listenin sonundan başa döner.
+    // Önceki / sonraki kanal, film veya bölüm; listenin sonundan başa döner.
     private fun zap(step: Int) {
         val url = player.currentMediaItem?.mediaId ?: return
-        val channels = lineup.filter { kind(it) == 3 }
-        val i = channels.indexOfFirst { it.url == url }
-        if (i < 0 || channels.size < 2) return
-        val next = channels[(i + step + channels.size) % channels.size]
-        play(next, channels)
+        val current = queue.firstOrNull { it.url == url } ?: return
+        val type = kind(current)
+        // Dizide tüm sezonlar sırayla gezilir.
+        val source = if (type == 2 && allEps.any { it.url == url }) allEps else lineup
+        val items = source.filter { kind(it) == type }
+        val i = items.indexOfFirst { it.url == url }
+        if (i < 0 || items.size < 2) return
+        val next = items[(i + step + items.size) % items.size]
+        if (eps != null && source === allEps) {
+            val season = episodeOf(next.name)?.season ?: 1
+            if (eps.orEmpty().none { it.url == next.url })
+                eps = allEps.filter { (episodeOf(it.name)?.season ?: 1) == season }
+        }
+        play(next, items)
         controls.visibility = View.GONE
         showHint(if (step > 0) "${next.name}  »" else "«  ${next.name}")
     }
@@ -361,15 +381,16 @@ class MainActivity : Activity() {
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
-            if (!full || e1 == null || e2.pointerCount > 1) return false
+            if (e1 == null || e2.pointerCount > 1) return false
             val up = e1.y - e2.y
             if (swipe == 0) {
                 // Üst kenardan çekme bildirim paneline aittir.
-                swipe = if (e1.y < dp(32)) 3
+                swipe = if (full && e1.y < dp(32)) 3
                     else if (Math.abs(up) < Math.abs(e2.x - e1.x)) {
                         // Yan kenardan çekme geri hareketine aittir.
-                        if (e1.x < dp(32) || e1.x > view.width - dp(32)) 3 else 4
-                    } else if (e1.x < view.width / 2) 1 else 2
+                        if (full && (e1.x < dp(32) || e1.x > view.width - dp(32))) 3 else 4
+                    } else if (!full) 3              // parlaklık ve ses yalnız tam ekranda
+                    else if (e1.x < view.width / 2) 1 else 2
                 start = if (swipe == 1) brightness()
                     else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
             }
@@ -496,6 +517,8 @@ class MainActivity : Activity() {
         hint.background = GradientDrawable().apply { setColor(0xCC222228.toInt()); cornerRadius = dp(8).toFloat() }
         hint.setPadding(dp(18), dp(10), dp(18), dp(10))
         hint.visibility = View.GONE
+        hint.gravity = Gravity.CENTER
+        hint.maxLines = 2
         view.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         layoutControls()
         controls.post(tick)
@@ -670,13 +693,14 @@ class MainActivity : Activity() {
         else movieId.find(c.url)?.let { "m:" + it.groupValues[1] }
 
     private fun readMeta() {
-        meta = File(filesDir, "meta.txt").readLines().map { it.split("|") }
+        meta = File(filesDir, metaFile()).readLines().map { it.split("|") }
             .associate { it[0] to (it[1].toDouble() to it[2].toLong()) }
     }
 
     // Puan ve eklenme tarihi M3U'da yok; Xtream API'den alınır.
     private fun refreshMeta() {
         if (prefs.getString("server", "") == "") return
+        val id = active
         thread { runCatching {
             val out = StringBuilder()
             for ((action, kind, id) in listOf(Triple("get_vod_streams", "m", "stream_id"), Triple("get_series", "s", "series_id"))) {
@@ -687,7 +711,8 @@ class MainActivity : Activity() {
                     out.append("$kind:${o.optString(id)}|${o.optString("rating").toDoubleOrNull() ?: 0.0}|${date.toLongOrNull() ?: 0L}\n")
                 }
             }
-            File(filesDir, "meta.txt").writeText(out.toString())
+            if (id != active) return@thread              // bu arada başka listeye geçildi
+            File(filesDir, metaFile()).writeText(out.toString())
             readMeta()
             runOnUiThread { render() }
         } }
@@ -698,8 +723,8 @@ class MainActivity : Activity() {
     private fun toggleFav() {
         val url = player.currentMediaItem?.mediaId ?: return
         val k = favKey(url)
-        val fav = set("fav")
-        prefs.edit().putStringSet("fav", if (k in fav) fav - k else fav + k).apply()
+        val fav = set(favName)
+        prefs.edit().putStringSet(favName, if (k in fav) fav - k else fav + k).apply()
         render()
     }
 
@@ -940,9 +965,9 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı")
+        val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema", "TMDb API anahtarı", "Listelerim (birden fazla liste)")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
-            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); else -> askTmdb() }
+            when (i) { 0 -> askM3u(); 1 -> askXtream(); 2 -> pickFile(); 3 -> toggleTheme(); 4 -> askTmdb(); else -> showProfiles() }
         }.show()
     }
 
@@ -996,6 +1021,15 @@ class MainActivity : Activity() {
             texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim))
             box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        val watch = if (c.url == "") null else resume.firstOrNull { it.ch.url == c.url }
+        if (watch != null && watch.dur > 0) {
+            val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+            progress.max = 100
+            progress.progress = (watch.pos * 100 / watch.dur).toInt()
+            progress.progressTintList = ColorStateList.valueOf(accent)
+            if (box.orientation == LinearLayout.VERTICAL) box.addView(progress, LinearLayout.LayoutParams(-1, dp(8)))
+            else box.addView(progress, LinearLayout.LayoutParams(dp(64), dp(8)))
+        }
         box.layoutParams = AbsListView.LayoutParams(-1, dp(height))
         return box
     }
@@ -1048,6 +1082,7 @@ class MainActivity : Activity() {
     private fun openSeries(show: Ch, found: List<Ch>) {
         val seasons = found.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
         fun open(list: List<Ch>) {
+            allEps = found.sortedWith(compareBy({ episodeOf(it.name)?.season ?: 1 }, { episodeOf(it.name)?.number ?: 0 }))
             if (eps == null) spot = grid.firstVisiblePosition
             series = show
             eps = list
@@ -1078,12 +1113,12 @@ class MainActivity : Activity() {
 
     private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); slide(dir) }
 
-    private fun recent() = prefs.getString("recent", "")!!.split("\n").filter { it != "" }
+    private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
 
     private fun render() {
         val q = search.text.toString().trim().lowercase()
         val items = itemsOf(tab)
-        val fav = set("fav")
+        val fav = set(favName)
         val seasons = eps
         val home = group == null && q == ""
         rows = when {
@@ -1091,10 +1126,12 @@ class MainActivity : Activity() {
             q != "" -> items.filter { it.name.lowercase().contains(q) }
             home -> {
                 fun tile(name: String, n: Int?) = Ch(name, "", name, logo = n?.toString())
-                listOf(tile(ALL, items.size), tile(RECENT, null), tile(FAVS, items.count { it.url in fav })) +
+                listOfNotNull(tile(ALL, items.size),
+                    if (tab == 3) null else tile(RESUME, resumeItems().size), tile(RECENT, null), tile(FAVS, items.count { it.url in fav })) +
                     items.groupingBy { it.group }.eachCount().map { tile(it.key, it.value) }
             }
             group == ALL -> items
+            group == RESUME -> resumeItems()
             group == RECENT -> {
                 val byUrl = items.associateBy { it.url }
                 recent().mapNotNull { byUrl[if (tab == 2) showOf[it] ?: it else it] }.distinct()
@@ -1103,7 +1140,7 @@ class MainActivity : Activity() {
             else -> items.filter { it.group == group }
         }
         val page = view.visibility == View.VISIBLE
-        if (!home && seasons == null) rows = sorted(rows.filterNotNull())
+        if (!home && seasons == null && group != RESUME) rows = sorted(rows.filterNotNull())
         grid.numColumns = if (home) 2 else listOf(1, 3, 2, 2)[mode()]
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
         title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
@@ -1119,7 +1156,7 @@ class MainActivity : Activity() {
         details.visibility = if (wantInfo) View.VISIBLE else View.GONE
         grid.visibility = if (wantInfo) View.GONE else View.VISIBLE
         if (page && current != null) {
-            val faved = favKey(current.url) in set("fav")
+            val faved = favKey(current.url) in set(favName)
             heart.setImageResource(if (faved) R.drawable.ic_heart_on else R.drawable.ic_heart)
             if (infoUrl != current.url) loadInfo(current)
         }
@@ -1141,6 +1178,7 @@ class MainActivity : Activity() {
             c == null -> return
             c.url == "" -> { group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
+            group == RESUME && eps == null -> openResume(c)
             c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
             else -> play(c, rows.filterNotNull().filter { it.url != "" && !isShow(it) })
         }
@@ -1209,37 +1247,83 @@ class MainActivity : Activity() {
         recreate()
     }
 
-    // Afiş: arka planda indirilir, küçültülüp bellekte tutulur.
+    // Afiş: bir kez indirilir, küçültülüp telefona kaydedilir; sonra oradan okunur.
     private fun poster(v: ImageView, url: String?) {
         v.setBackgroundColor(0x33888888)
         v.tag = url
         if (url == null || !url.startsWith("http")) return
         images.get(url)?.let { v.setImageBitmap(it); return }
+        if (System.currentTimeMillis() - (failed[url] ?: 0L) < 60_000) return
         if (!loading.add(url)) return
         val w = dp(180)
         pool.execute {
-            val loaded = runCatching {
-                val c = URL(url).openConnection() as HttpURLConnection
-                c.setRequestProperty("User-Agent", UA)
-                c.connectTimeout = 10000
-                c.readTimeout = 10000
-                val bytes = c.inputStream.use { it.readBytes() }
-                val o = BitmapFactory.Options()
-                o.inJustDecodeBounds = true
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-                o.inSampleSize = maxOf(1, o.outWidth / w)
-                o.inJustDecodeBounds = false
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-            }.getOrNull()
-            if (loaded != null) runOnUiThread {
-                images.put(url, loaded)
+            val loaded = runCatching { stored(url) ?: download(url, w) }.getOrNull()
+            runOnUiThread {
                 loading.remove(url)
-                if (v.tag == url) v.setImageBitmap(loaded)
-                if (!redrawing) {
-                    redrawing = true
-                    grid.postDelayed({ redrawing = false; list.notifyDataSetChanged() }, 250)
+                if (loaded == null) failed[url] = System.currentTimeMillis()     // 1 dk sonra tekrar denenir
+                else {
+                    failed.remove(url)
+                    images.put(url, loaded)
+                    if (v.tag == url) v.setImageBitmap(loaded)
+                    if (!redrawing) {
+                        redrawing = true
+                        grid.postDelayed({ redrawing = false; list.notifyDataSetChanged() }, 250)
+                    }
                 }
             }
+        }
+    }
+
+    private fun posterFile(url: String) = File(posterDir,
+        MessageDigest.getInstance("MD5").digest(url.toByteArray()).joinToString("") { "%02x".format(it) })
+
+    private fun stored(url: String): Bitmap? {
+        val file = posterFile(url)
+        if (!file.exists()) return null
+        val picture = BitmapFactory.decodeFile(file.path, BitmapFactory.Options()
+            .apply { inPreferredConfig = Bitmap.Config.RGB_565 })
+        if (picture == null) file.delete() else file.setLastModified(System.currentTimeMillis())
+        return picture
+    }
+
+    private fun download(url: String, w: Int): Bitmap? {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", UA)
+        c.connectTimeout = 10000
+        c.readTimeout = 10000
+        val bytes = c.inputStream.use { it.readBytes() }
+        val o = BitmapFactory.Options()
+        o.inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= w) sample *= 2
+        o.inSampleSize = sample
+        o.inJustDecodeBounds = false
+        o.inPreferredConfig = Bitmap.Config.RGB_565
+        var picture = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return null
+        if (picture.width > w)
+            picture = Bitmap.createScaledBitmap(picture, w, maxOf(1, picture.height * w / picture.width), true)
+        runCatching {                     // yarım dosya kalmasın diye önce geçici ada yazılır
+            val file = posterFile(url)
+            val part = File(file.path + ".part")
+            part.outputStream().use {
+                picture.compress(if (picture.hasAlpha()) Bitmap.CompressFormat.PNG
+                    else Bitmap.CompressFormat.JPEG, 85, it)
+            }
+            part.renameTo(file)
+        }
+        return picture
+    }
+
+    // Kayıtlı afişler 200 MB'ı geçerse en uzun süredir kullanılmayanlar silinir.
+    private fun trimPosters() {
+        val files = posterDir.listFiles() ?: return
+        var size = files.sumOf { it.length() }
+        if (size <= 200L * 1024 * 1024) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (size <= 150L * 1024 * 1024) break
+            size -= file.length()
+            file.delete()
         }
     }
 
@@ -1329,7 +1413,7 @@ class MainActivity : Activity() {
         view.visibility = View.VISIBLE
         showControls()
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
-        prefs.edit().putString("recent", (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
+        prefs.edit().putString(recentName, (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
     }
 
@@ -1339,21 +1423,26 @@ class MainActivity : Activity() {
             if (player.playbackState == Player.STATE_ENDED) return
             if (player.duration > 0 && pos > player.duration * 9 / 10 && !player.isCurrentMediaItemLive) seen(url, true)
         }
-        if (!url.contains("/live/")) prefs.edit().putLong("pos:$url", pos).apply()
+        if (!url.contains("/live/")) {
+            prefs.edit().putLong("pos:$url", pos).apply()
+            track(url, pos)
+        }
     }
 
     private fun menu(c: Ch) {
-        val fav = set("fav")
+        val fav = set(favName)
         val watched = c.url in set("seen")
         val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir",
             if (watched) "İzlendi işaretini kaldır" else "İzlendi işaretle")
-        val shown = if (isShow(c)) arrayOf(names[0]) else names
+        val shown = if (isShow(c)) arrayOf(names[0])
+            else if (resume.any { it.ch.url == c.url }) names + "Devam listesinden kaldır" else names
         AlertDialog.Builder(this).setTitle(c.name).setItems(shown) { _, i ->
             when (i) {
-                0 -> { prefs.edit().putStringSet("fav", if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
+                0 -> { prefs.edit().putStringSet(favName, if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
                 1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("link", c.url))
                 3 -> seen(c.url, !watched)
+                4 -> { unwatch(c.url); prefs.edit().remove("pos:${c.url}").apply(); render() }
                 else -> runCatching {
                     val ext = c.url.substringAfterLast('.').take(4)
                     val name = c.name.replace(Regex("[^\\p{L}\\p{N} ]"), "_") + "." + ext
@@ -1384,7 +1473,7 @@ class MainActivity : Activity() {
             hint = hints[i]
             setSingleLine()
             setText(prefs.getString(keys[i], ""))
-            if (keys[i] == "pass") inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            if (keys[i].endsWith("pass")) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             box.addView(this)
         } }
         AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton(ok) { _, _ ->
@@ -1442,7 +1531,7 @@ class MainActivity : Activity() {
         return out.toString()
     }
 
-    private fun episodes(show: Ch) = background {
+    private fun fetchEpisodes(show: Ch): List<Ch> {
         val eps = JSONObject(api("get_series_info&series_id=" + show.url.substringAfter(':'))).getJSONObject("episodes")
         val found = mutableListOf<Ch>()
         for (season in eps.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }) {
@@ -1453,12 +1542,199 @@ class MainActivity : Activity() {
                 found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group, logo = show.logo))
             }
         }
+        return found
+    }
+
+    private fun episodes(show: Ch) = background {
+        val found = fetchEpisodes(show)
         runOnUiThread { openSeries(show, found) }
     }
 
+    // ---- İzlemeye devam et ----
+    private val resume by lazy { runCatching {
+        val a = JSONArray(prefs.getString("resume", "[]"))
+        MutableList(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            fun opt(k: String) = o.optString(k).ifEmpty { null }
+            Watch(Ch(o.getString("n"), o.getString("u"), o.getString("g"), opt("a"), opt("r"), opt("l")),
+                o.getLong("p"), o.getLong("d"), o.optInt("pl"), o.optString("s"))
+        }
+    }.getOrElse { mutableListOf() } }
+
+    private fun storeResume() {
+        val a = JSONArray()
+        for (w in resume) a.put(JSONObject().put("n", w.ch.name).put("u", w.ch.url).put("g", w.ch.group)
+            .put("a", w.ch.ua ?: "").put("r", w.ch.ref ?: "").put("l", w.ch.logo ?: "")
+            .put("p", w.pos).put("d", w.dur).put("pl", w.list).put("s", w.show))
+        prefs.edit().putString("resume", a.toString()).apply()
+    }
+
+    private fun unwatch(url: String?) {
+        if (resume.removeAll { it.ch.url == url }) storeResume()
+    }
+
+    private fun track(url: String, pos: Long) {
+        val c = queue.firstOrNull { it.url == url } ?: return
+        if (kind(c) == 3) return
+        val old = resume.firstOrNull { it.ch.url == url }
+        val length = if (url == player.currentMediaItem?.mediaId && player.duration > 0) player.duration else old?.dur ?: 0L
+        val show = series?.url?.takeIf { eps != null && it.startsWith("series:") } ?: old?.show ?: ""
+        resume.removeAll { it.ch.url == url }
+        if (pos > 10_000 && (length <= 0 || pos < length * 9 / 10)) resume.add(0, Watch(c, pos, length, active, show))
+        while (resume.size > 100) resume.removeAt(resume.size - 1)
+        storeResume()
+    }
+
+    private fun resumeItems() = resume.filter { it.list == active && kind(it.ch) == tab }.map { it.ch }
+
+    // Bölümse dizinin diğer bölümleri de sıraya alınır; sonraki bölüme geçilebilsin.
+    private fun openResume(c: Ch) {
+        if (kind(c) != 2) return play(c, resumeItems())
+        fun start(all: List<Ch>) {
+            val here = all.firstOrNull { it.url == c.url }
+            if (here == null) return play(c, listOf(c))
+            allEps = all
+            play(here, all)
+        }
+        val local = showOf[c.url]?.let { showEps[it] }
+        val show = resume.firstOrNull { it.ch.url == c.url }?.show ?: ""
+        if (local != null) start(local)
+        else if (show == "") start(listOf(c))
+        else background {
+            val name = episodeOf(c.name)?.show ?: c.name
+            val found = runCatching { fetchEpisodes(Ch(name, show, c.group, logo = c.logo)) }.getOrDefault(listOf())
+            runOnUiThread { start(found) }
+        }
+    }
+
+    // ---- Birden fazla liste ----
+    private val active get() = prefs.getInt("profile", 0)
+    private val favName get() = if (active == 0) "fav" else "fav_$active"
+    private val recentName get() = if (active == 0) "recent" else "recent_$active"
+    private fun listFile(id: Int = active) = if (id == 0) "liste.m3u" else "liste_$id.m3u"
+    private fun metaFile(id: Int = active) = if (id == 0) "meta.txt" else "meta_$id.txt"
+    private val connection = listOf("source", "m3u", "server", "user", "pass")
+
+    // Kayıtlı listeler; etkin olanın bilgileri her seferinde güncel ayarlardan alınır.
+    private fun profiles(): MutableList<JSONObject> {
+        val a = runCatching { JSONArray(prefs.getString("profiles", "[]")) }.getOrElse { JSONArray() }
+        val out = MutableList(a.length()) { a.getJSONObject(it) }
+        val current = out.firstOrNull { it.optInt("id") == active }
+            ?: JSONObject().put("id", active).put("name", "Liste 1").also { out.add(it) }
+        connection.forEach { current.put(it, prefs.getString(it, "")) }
+        return out
+    }
+
+    private fun storeProfiles(items: List<JSONObject>) {
+        val a = JSONArray()
+        items.forEach { a.put(it) }
+        prefs.edit().putString("profiles", a.toString()).apply()
+    }
+
+    private fun switchTo(id: Int) {
+        if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
+        val items = profiles()
+        val target = items.firstOrNull { it.optInt("id") == id } ?: return
+        storeProfiles(items)
+        val e = prefs.edit().putInt("profile", id)
+        connection.forEach { val v = target.optString(it); if (v == "") e.remove(it) else e.putString(it, v) }
+        e.apply()
+        val file = File(filesDir, listFile())
+        all = runCatching { parse(file.readText()) }.getOrDefault(listOf())
+        meta = mapOf()
+        runCatching { readMeta() }
+        group = null
+        eps = null
+        series = null
+        search.setText("")
+        render()
+        refreshMeta()
+        if (!file.exists() || System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000L)
+            updateList(!file.exists())
+        toast("Etkin liste: ${target.optString("name")}")
+    }
+
+    private fun showProfiles() {
+        val items = profiles()
+        storeProfiles(items)
+        val names = items.map { (if (it.optInt("id") == active) "●  " else "○  ") + it.optString("name") } +
+            listOf("+ Yeni M3U listesi", "+ Yeni Xtream hesabı")
+        AlertDialog.Builder(this).setTitle("Listelerim").setItems(names.toTypedArray()) { _, i ->
+            when (i) {
+                items.size -> addProfile(false)
+                items.size + 1 -> addProfile(true)
+                else -> editProfile(items[i])
+            }
+        }.show()
+    }
+
+    private fun editProfile(p: JSONObject) {
+        val id = p.optInt("id")
+        AlertDialog.Builder(this).setTitle(p.optString("name"))
+            .setItems(arrayOf("Bu listeye geç", "Adını değiştir", "Sil")) { _, i ->
+                when (i) {
+                    0 -> if (id != active) switchTo(id)
+                    1 -> {
+                        prefs.edit().putString("new_name", p.optString("name")).apply()
+                        ask("Liste adı", listOf("Ad"), listOf("new_name"), "KAYDET") { v ->
+                            val items = profiles()
+                            if (v[0] != "") items.firstOrNull { it.optInt("id") == id }?.put("name", v[0])
+                            storeProfiles(items)
+                        }
+                    }
+                    else -> confirmDelete(id, p.optString("name"))
+                }
+            }.show()
+    }
+
+    private fun confirmDelete(id: Int, name: String) {
+        if (profiles().size < 2) return toast("Tek liste silinemez")
+        AlertDialog.Builder(this).setMessage("\"$name\" silinsin mi?").setPositiveButton("SİL") { _, _ ->
+            if (id == active) switchTo(profiles().first { it.optInt("id") != id }.optInt("id"))
+            if (id != active) {
+                storeProfiles(profiles().filter { it.optInt("id") != id })
+                File(filesDir, listFile(id)).delete()
+                File(filesDir, metaFile(id)).delete()
+                if (resume.removeAll { it.list == id }) storeResume()
+                prefs.edit().remove(if (id == 0) "fav" else "fav_$id").remove(if (id == 0) "recent" else "recent_$id").apply()
+                render()
+            }
+        }.setNegativeButton("İPTAL", null).show()
+    }
+
+    private fun addProfile(xtream: Boolean) {
+        if (updating || busy > 0) return toast("Önce süren yüklemenin bitmesini bekle")
+        val keys = if (xtream) listOf("new_name", "new_server", "new_user", "new_pass") else listOf("new_name", "new_m3u")
+        val hints = if (xtream) listOf("Liste adı", "Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre")
+            else listOf("Liste adı", "http://...")
+        fun clear() = prefs.edit().apply { keys.forEach { remove(it) } }.apply()
+        clear()
+        ask(if (xtream) "Yeni Xtream hesabı" else "Yeni M3U listesi", hints, keys, "EKLE") { v ->
+            clear()
+            if (v.drop(1).any { it == "" }) return@ask toast("Boş alan bırakma")
+            val items = profiles()
+            val id = maxOf(prefs.getInt("lastProfile", 0), items.maxOf { it.optInt("id") }) + 1
+            val p = JSONObject().put("id", id).put("name", v[0].ifEmpty { "Liste ${items.size + 1}" })
+                .put("source", if (xtream) "xtream" else "m3u")
+            if (xtream) p.put("server", v[1]).put("user", v[2]).put("pass", v[3]) else p.put("m3u", v[1])
+            prefs.edit().putInt("lastProfile", id).apply()
+            storeProfiles(items + p)
+            switchTo(id)                 // dosyası olmadığı için hemen indirilir
+        }
+    }
+
+    private var busy = 0
+
     private fun background(job: () -> Unit) {
         toast("Yükleniyor...")
-        thread { runCatching(job).onFailure { runOnUiThread { toast("Yüklenemedi: sunucu ve bilgileri kontrol et") } } }
+        busy++
+        thread {
+            val result = runCatching(job)
+            runOnUiThread {
+                busy--
+                if (result.isFailure) toast("Yüklenemedi: sunucu ve bilgileri kontrol et")
+            }
+        }
     }
 
     private fun get(url: String): String {
@@ -1472,7 +1748,7 @@ class MainActivity : Activity() {
     private fun apply(text: String, notify: Boolean = true, keep: Boolean = false) {
         val found = parse(text)
         require(found.isNotEmpty())
-        File(filesDir, "liste.m3u").writeText(text)
+        File(filesDir, listFile()).writeText(text)
         runOnUiThread {
             all = found
             if (!keep) { group = null; eps = null }
