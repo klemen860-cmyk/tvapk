@@ -122,9 +122,10 @@ class MainActivity : Activity() {
     private lateinit var back: TextView
     private var eps: List<Ch>? = null
     private var series: Ch? = null
-    private var homeSpot = 0 to 0             // geri dönünce listede kalınan yerler
-    private var seriesSpot = 0 to 0
-    private var playSpot = 0 to 0
+    private var homeSpot: Spot? = null        // geri dönünce listede kalınan yerler
+    private var seriesSpot: Spot? = null
+    private var playSpot: Spot? = null
+    private var tapped: Ch? = null            // listede en son seçilen
     private lateinit var find: View
     private lateinit var gear: View
     private lateinit var dots: View
@@ -655,7 +656,33 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun spot() = grid.firstVisiblePosition to (grid.getChildAt(0)?.top ?: 0)
+    // Listedeki yer: görünen ilk kutu, onun kayması ve seçilen kutunun kimliği / sırası.
+    private class Spot(val first: Int, val top: Int, val id: String?, val at: Int)
+
+    private fun idOf(c: Ch?) = c?.let { if (it.url == "") "g:" + it.group else it.url }
+
+    private fun spot(): Spot {
+        val id = idOf(tapped)
+        return Spot(grid.firstVisiblePosition, (grid.getChildAt(0)?.top ?: 0) - grid.paddingTop, id,
+            rows.indexOfFirst { idOf(it) == id })
+    }
+
+    // GridView dokunmatik ekranda setSelectionFromTop'u yok sayıp başa döner;
+    // bu yüzden önce setSelection ile gidilir, sonra kalan fark kaydırılır.
+    private fun restore(s: Spot, playing: String?) {
+        var i = rows.indexOfFirst { idOf(it) == playing }
+        if (i < 0) i = rows.indexOfFirst { idOf(it) == s.id }
+        val same = i < 0 || i == s.at          // seçilen yerinden oynamadıysa ekran aynen geri gelir
+        val pos = if (same) s.first else i
+        val top = if (same) s.top else 0
+        grid.post {
+            grid.setSelection(pos)
+            grid.post {
+                grid.getChildAt(pos - grid.firstVisiblePosition)
+                    ?.let { grid.scrollListBy(it.top - grid.paddingTop - top) }
+            }
+        }
+    }
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private val light get() = prefs.getBoolean("light", false)
@@ -1265,9 +1292,10 @@ class MainActivity : Activity() {
     }
 
     private fun tap(c: Ch?) {
+        if (c != null) tapped = c
         when {
             c == null -> return
-            c.url == "" -> { homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
+            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
             c.url.startsWith("series:") -> episodes(c)
             group == RESUME && eps == null -> openResume(c)
             c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
@@ -1280,10 +1308,12 @@ class MainActivity : Activity() {
 
     // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
     private fun goBack() {
-        var target: Pair<Int, Int>? = null
+        var target: Spot? = null
+        var playing: String? = null
         if (view.visibility == View.VISIBLE) {
             closeSheet()
             target = playSpot
+            playing = player.currentMediaItem?.mediaId
             save(player.currentMediaItem, player.currentPosition)
             player.stop()
             player.clearMediaItems()
@@ -1297,7 +1327,7 @@ class MainActivity : Activity() {
         else { group = null; target = homeSpot }
         render()
         slide(-1)
-        target?.let { (index, top) -> grid.post { grid.setSelectionFromTop(index, top) } }
+        target?.let { restore(it, playing) }
     }
 
     private fun showPlaying(url: String?) {
@@ -1490,6 +1520,7 @@ class MainActivity : Activity() {
     }
 
     private fun menu(c: Ch) {
+        tapped = c
         val fav = set(favName)
         val watched = c.url in set("seen")
         val names = arrayOf(if (c.url in fav) "Favoriden çıkar" else "Favoriye ekle", "Linki kopyala", "İndir",
