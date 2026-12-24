@@ -157,18 +157,16 @@ class MainActivity : Activity() {
         brand.setImageResource(R.drawable.ic_launcher)
         header.addView(brand, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(12) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        find = control(R.drawable.ic_search).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
-            setPadding(dp(15), dp(15), dp(15), dp(15))
-            if (light) setColorFilter(fg)
-        }
+        find = barIcon(R.drawable.ic_search)
         find.setOnClickListener {
             val open = search.visibility != View.VISIBLE
             search.visibility = if (open) View.VISIBLE else View.GONE
             if (!open) search.setText("") else search.requestFocus()
         }
-        gear = icon("⚙") { settings() }
-        dots = icon("⋮") { options(dots) }
+        gear = barIcon(R.drawable.ic_gear)
+        gear.setOnClickListener { settings() }
+        dots = barIcon(R.drawable.ic_dots)
+        dots.setOnClickListener { options(dots) }
         header.addView(find)
         header.addView(gear)
         header.addView(dots)
@@ -229,6 +227,8 @@ class MainActivity : Activity() {
             runCatching { all = parse(File(filesDir, "liste.m3u").readText()) }
             runCatching { readMeta() }
             refreshMeta()
+            val saved = File(filesDir, "liste.m3u")
+            if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
         }
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
@@ -277,9 +277,13 @@ class MainActivity : Activity() {
             m.setGroupCheckable(id, true, true)
             m.getItem(selected).isChecked = true
         }
+        p.menu.add(0, 1, 0, "Listeyi güncelle")
+        if ((group != null || search.text.isNotEmpty()) && eps == null) {
         sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt("sort$tab", 0))
         sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
+        }
         p.setOnMenuItemClickListener {
+            if (it.itemId == 1) updateList(true)
             if (it.itemId >= 200) prefs.edit().putInt("view$tab", it.itemId - 200).apply()
             else if (it.itemId >= 100) prefs.edit().putInt("sort$tab", it.itemId - 100).apply()
             if (it.itemId >= 100) render()
@@ -415,6 +419,39 @@ class MainActivity : Activity() {
         frame.layoutParams = FrameLayout.LayoutParams(if (small) v.width else -1, if (small) v.height else -1, Gravity.CENTER)
     }
 
+    private fun barIcon(res: Int) = control(res).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(56))
+        setPadding(dp(12), dp(16), dp(12), dp(16))
+        if (light) setColorFilter(fg)
+    }
+
+    private var updating = false
+
+    private fun updateList(manual: Boolean) {
+        val m3u = prefs.getString("m3u", "")!!
+        val server = prefs.getString("server", "")!!
+        val source = prefs.getString("source", if (server != "") "xtream" else "m3u")
+        if (!(source == "m3u" && m3u != "" || source == "xtream" && server != "")) {
+            if (manual) toast("Güncellenecek bir bağlantı yok")
+            return
+        }
+        if (updating) return
+        updating = true
+        if (manual) toast("Liste güncelleniyor...")
+        thread {
+            val ok = runCatching { apply(if (source == "m3u") get(m3u) else xtreamText(), manual, true) }.isSuccess
+            runOnUiThread {
+                updating = false
+                if (!ok && manual) toast("Güncellenemedi: bağlantıyı kontrol et")
+            }
+        }
+    }
+
+    private fun xtreamText(): String {
+        val text = runCatching { get(base("get.php") + "&type=m3u_plus") }.getOrDefault("")
+        return if (text.contains("#EXTINF")) text else fromApi()
+    }
+
     private fun settings() {
         val names = arrayOf("M3U linki", "Xtream girişi", "Dosya aç", "Açık / koyu tema")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
@@ -531,12 +568,12 @@ class MainActivity : Activity() {
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
         title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
         brand.visibility = if (home && !page) View.VISIBLE else View.GONE
-        title.textSize = if (home && !page) 20f else 22f
+        title.textSize = if (home && !page) 18f else 22f
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
         find.visibility = if (page) View.GONE else View.VISIBLE
         gear.visibility = if (home && !page) View.VISIBLE else View.GONE
-        dots.visibility = if (!home && !page && seasons == null) View.VISIBLE else View.GONE
+        dots.visibility = if (!page) View.VISIBLE else View.GONE
         if (page) search.visibility = View.GONE
         val wantInfo = page && (showInfo ?: (tab == 1 && seasons == null))
         details.visibility = if (wantInfo) View.VISIBLE else View.GONE
@@ -799,15 +836,14 @@ class MainActivity : Activity() {
     }
 
     private fun askM3u() = ask("M3U linki", listOf("http://..."), listOf("m3u")) { v ->
+        prefs.edit().putString("source", "m3u").apply()
         background { apply(get(v[0])) }
     }
 
     private fun askXtream() = ask("Xtream Giriş", listOf("Sunucu (http://adres:port)", "Kullanıcı adı", "Şifre"),
         listOf("server", "user", "pass")) {
-        background {
-            val text = runCatching { get(base("get.php") + "&type=m3u_plus") }.getOrDefault("")
-            apply(if (text.contains("#EXTINF")) text else fromApi())
-        }
+        prefs.edit().putString("source", "xtream").apply()
+        background { apply(xtreamText()) }
     }
 
     private fun base(page: String): String {
@@ -877,11 +913,17 @@ class MainActivity : Activity() {
         return c.inputStream.bufferedReader().use { it.readText() }
     }
 
-    private fun apply(text: String) {
+    private fun apply(text: String, notify: Boolean = true, keep: Boolean = false) {
         val found = parse(text)
         require(found.isNotEmpty())
         File(filesDir, "liste.m3u").writeText(text)
-        runOnUiThread { all = found; group = null; eps = null; render(); toast("Yüklendi: ${found.size}"); refreshMeta() }
+        runOnUiThread {
+            all = found
+            if (!keep) { group = null; eps = null }
+            render()
+            if (notify) toast("Yüklendi: ${found.size}")
+            refreshMeta()
+        }
     }
 
     private fun parse(text: String): List<Ch> {
@@ -923,6 +965,7 @@ class MainActivity : Activity() {
             ?.use { if (it.moveToFirst()) name = it.getString(0) }
         val type = contentResolver.getType(uri) ?: ""
         if (name.lowercase().endsWith(".m3u") || name.lowercase().endsWith(".m3u8") || type.contains("mpegurl")) {
+            prefs.edit().putString("source", "file").apply()
             background { apply(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
             return
         }
