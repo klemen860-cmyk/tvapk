@@ -1369,7 +1369,6 @@ class MainActivity : Activity() {
             items[index] = item.buildUpon().setMimeType(next).build()
             player.setMediaItems(items, index, pos)
             player.prepare()
-            player.play()
         } else {
             controls.visibility = View.GONE
             failure.visibility = View.VISIBLE          // pencere açılmaz, yazı video alanında görünür
@@ -1387,8 +1386,8 @@ class MainActivity : Activity() {
         useHeaders(c.url)
         val items = queue.map { media(it.url) }
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
+        if (askFor == c.url) player.pause() else player.play()     // soru cevaplanana kadar bekler
         player.prepare()
-        player.play()
         view.visibility = View.VISIBLE
         showControls()
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
@@ -1582,7 +1581,6 @@ class MainActivity : Activity() {
     }
 
     private fun resumeDialog(c: Ch) {
-        player.pause()                       // cevap verilene kadar bekler
         val dialog = AlertDialog.Builder(this).setTitle(c.name)
             .setItems(arrayOf("Kaldığı Yerden Devam Et", "Baştan Başla")) { _, i ->
                 if (i == 1) {
