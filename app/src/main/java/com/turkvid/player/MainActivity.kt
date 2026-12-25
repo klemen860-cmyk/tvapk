@@ -2982,13 +2982,26 @@ class MainActivity : Activity() {
             layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
         }
-        window.decorView.systemUiVisibility = if (on) 0x1706 else 0
+        hideBars()
         view.layoutParams.height = if (on) -1 else
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
         layoutControls()
         if (!on) closeSheet()
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
+    }
+
+    // Alttaki gezinme çubuğu her zaman gizli; tam ekranda üstteki durum çubuğu da gizlenir.
+    // Ekranın altından yukarı kaydırınca çubuk kısa süre görünür.
+    @Suppress("DEPRECATION")
+    private fun hideBars() {
+        window.decorView.systemUiVisibility = if (full) 0x1706 else 0x1002
+    }
+
+    // Açılışta, uygulamaya dönünce ve pencere kapanınca çubuk geri gelmesin.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideBars()
     }
 
     // Bazı televizyonlar kenarları keser.
