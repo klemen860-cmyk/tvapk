@@ -289,13 +289,15 @@ class MainActivity : Activity() {
         grid.adapter = list
         grid.setOnItemClickListener { _, _, i, _ -> tap(rows[i]) }
         grid.setOnItemLongClickListener { _, _, i, _ -> rows[i]?.takeIf { it.url != "" }?.let { menu(it) }; true }
-        grid.selector = ColorDrawable(0)
+        grid.selector = ring()
+        grid.setDrawSelectorOnTop(true)
         body.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
         details = ScrollView(this)
         details.visibility = View.GONE
         body.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        overscan(false)
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
         pool.execute { runCatching { trimPosters() } }
@@ -518,6 +520,12 @@ class MainActivity : Activity() {
                 showControls()
             }
         })
+        seek.setOnKeyListener { _, code, e ->
+            val step = if (code == KeyEvent.KEYCODE_DPAD_LEFT) -15
+                else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 15 else 0
+            if (step != 0 && e.action == KeyEvent.ACTION_DOWN) jump(step)
+            step != 0
+        }
         line.addView(position, LinearLayout.LayoutParams(dp(58), -2))
         line.addView(seek, LinearLayout.LayoutParams(0, dp(36), 1f))
         line.addView(total, LinearLayout.LayoutParams(dp(58), -2))
@@ -584,6 +592,7 @@ class MainActivity : Activity() {
             setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(158) else 0)
         }
         fullButton.setImageResource(if (full) R.drawable.ic_full_exit else R.drawable.ic_full)
+        if (tv) fullButton.visibility = View.GONE
         bar.requestLayout()
     }
 
@@ -706,6 +715,79 @@ class MainActivity : Activity() {
     private val fg get() = (if (light) 0xFF17171C else 0xFFFFFFFF).toInt()
     private val dim = 0xFF8E8E96.toInt()
     private val accent get() = (if (light) 0xFFC8102E else 0xFFFF5260).toInt()
+    // ---- Android TV / kumanda ----
+    private val tv by lazy {
+        packageManager.hasSystemFeature("android.software.leanback") ||
+            (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    // Kumandayla seçili olan öğe kırmızı çerçeveyle gösterilir.
+    private fun ring() = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), android.graphics.drawable.GradientDrawable().apply {
+            setColor(0x22FFFFFF)
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(3), 0xFFFF5260.toInt())
+        })
+        addState(intArrayOf(), ColorDrawable(0))
+    }
+
+    private fun <T : View> T.remote(): T {
+        isFocusable = true
+        foreground = ring()
+        if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
+        return this
+    }
+
+    // Detay sayfası açıkken kumanda alttaki ekrana geçmesin.
+    private fun showDetail(on: Boolean) {
+        detailBox?.visibility = if (on) View.VISIBLE else View.GONE
+        (panel.parent as ViewGroup).descendantFocusability =
+            if (on) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
+    }
+
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (view.visibility != View.VISIBLE || sheet != null) {
+            if (e.keyCode == KeyEvent.KEYCODE_MENU && dots.visibility == View.VISIBLE &&
+                detailBox?.visibility != View.VISIBLE) {
+                if (e.action == KeyEvent.ACTION_UP) options(dots)
+                return true
+            }
+            return super.dispatchKeyEvent(e)
+        }
+        val down = e.action == KeyEvent.ACTION_DOWN
+        val media: (() -> Unit)? = when (e.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { { playPause(); showControls() } }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { { player.play(); showControls() } }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> { { player.pause(); showControls() } }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { jump(15) } }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { { jump(-15) } }
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_UP -> { { zap(1) } }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_DOWN -> { { zap(-1) } }
+            else -> null
+        }
+        if (media != null) { if (down) media(); return true }
+        if (!full) return super.dispatchKeyEvent(e)
+        val ok = e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || e.keyCode == KeyEvent.KEYCODE_ENTER
+        val side = e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || e.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        val upDown = e.keyCode == KeyEvent.KEYCODE_DPAD_UP || e.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        if (!ok && !side && !upDown) return super.dispatchKeyEvent(e)
+        if (controls.visibility == View.VISIBLE) {
+            if (down) showControls()                    // gizlenme süresi yeniden başlar
+            return super.dispatchKeyEvent(e)
+        }
+        // Kontroller kapalıyken: sağ/sol sarar, canlıda yukarı/aşağı kanal değiştirir.
+        if (down) {
+            val live = player.isCurrentMediaItemLive
+            if (side && !live) jump(if (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -15 else 15)
+            else if (upDown && live) zap(if (e.keyCode == KeyEvent.KEYCODE_DPAD_UP) 1 else -1)
+            else {
+                showControls()
+                playSmall.requestFocus()
+            }
+        }
+        return true
+    }
+
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun label(s: String, size: Float, color: Int) = TextView(this).apply {
         text = s
@@ -716,7 +798,7 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER
         layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
         setOnClickListener { action() }
-    }
+    }.remote()
 
     private val turns by lazy { object : OrientationEventListener(this) {
         override fun onOrientationChanged(a: Int) {
@@ -729,7 +811,7 @@ class MainActivity : Activity() {
     private fun control(icon: Int) = ImageView(this).apply {
         setImageResource(icon)
         setPadding(dp(12), dp(12), dp(12), dp(12))
-    }
+    }.remote()
 
     // Kategori ekranının sıralama ve görünümü, kategori içindekinden ayrı saklanır.
     private val atHome get() = group == null && eps == null && search.text.toString().trim() == ""
@@ -987,6 +1069,8 @@ class MainActivity : Activity() {
         val close = label("✕", 22f, 0xFFFFFFFF.toInt())
         close.gravity = Gravity.CENTER
         close.setOnClickListener { closeSheet() }
+        close.remote()
+        close.post { close.requestFocus() }
         box.addView(close, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply { rightMargin = dp(20) })
         shade.addView(box, FrameLayout.LayoutParams(view.width * 6 / 10, -1, Gravity.END))
         view.addView(shade, FrameLayout.LayoutParams(-1, -1))
@@ -1030,6 +1114,7 @@ class MainActivity : Activity() {
         box.isClickable = true                 // alttaki listeye dokunulmasın
         addContentView(box, ViewGroup.LayoutParams(-1, -1))
         detailBox = box
+        showDetail(true)
         drawDetail()
         if (isShow(c)) loadEpisodes(c)
         fetchInfo(c, if (isShow(c)) "tv" else "movie") { j, note ->
@@ -1042,6 +1127,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeDetail() {
+        showDetail(false)
         detailBox?.let { (it.parent as ViewGroup).removeView(it) }
         detailBox = null
         detail = null
@@ -1091,6 +1177,7 @@ class MainActivity : Activity() {
         val soft = 0xFFC9CCD8.toInt()
         val muted = 0xFF8D93A6.toInt()
         val scrolled = (box.findViewWithTag<View>("scroll") as? ScrollView)?.scrollY ?: 0
+        val focused = box.findFocus()?.tag
         box.removeAllViews()
 
         fun first(vararg keys: String) = keys.map { value(j, it) }.firstOrNull { it != "" } ?: ""
@@ -1131,6 +1218,7 @@ class MainActivity : Activity() {
         val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
         if (score > 0) chip("★ " + (Math.round(score * 10) / 10.0).toString().removeSuffix(".0"), 0xFFF5C542.toInt())
         text.addView(HorizontalScrollView(this).apply {
+            isFocusable = false
             isHorizontalScrollBarEnabled = false
             addView(chips)
         })
@@ -1168,12 +1256,14 @@ class MainActivity : Activity() {
                 else -> askResume(c) { play(c, if (c in detailFrom) detailFrom else listOf(c)) }
             }
         }
+        main.remote().tag = "main"
         buttons.addView(main, LinearLayout.LayoutParams(if (!wide) 0 else if (show) dp(240) else dp(132),
             dp(56), if (wide) 0f else 1f))
         fun square(icon: Int, about: String, action: (View) -> Unit) = control(icon).apply {
             background = shape(0x22FFFFFF, 10, 0x33FFFFFF)
             setPadding(dp(14), dp(14), dp(14), dp(14))
             contentDescription = about
+            tag = about
             setOnClickListener { action(it) }
             buttons.addView(this, LinearLayout.LayoutParams(dp(54), dp(54)).apply { leftMargin = dp(10) })
         }
@@ -1286,14 +1376,24 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this)
         scroll.tag = "scroll"
+        scroll.isFocusable = false
+        if (tv) page.setPadding(dp(24), dp(12), dp(24), 0)
         scroll.addView(page)
         box.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        scroll.post { scroll.scrollTo(0, scrolled) }
+        scroll.post {
+            scroll.scrollTo(0, scrolled)
+            val again = focused?.let { box.findViewWithTag<View>(it) }
+            (again ?: box.findViewWithTag<View>("main"))?.requestFocus()
+        }
         box.addView(label("←", 24f, white).apply {
+            tag = "back"
+            remote()
             gravity = Gravity.CENTER
             background = shape(0x99000000.toInt(), 24)
             setOnClickListener { closeDetail() }
-        }, FrameLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(8), dp(8), 0, 0) })
+        }, FrameLayout.LayoutParams(dp(44), dp(44)).apply {
+            setMargins(dp(if (tv) 24 else 8), dp(if (tv) 12 else 8), 0, 0)
+        })
     }
 
     // ---- Dizi sayfasındaki bölümler ----
@@ -1372,7 +1472,9 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 contentDescription = about
                 if (on) background = shape(0xFF2A2E3A.toInt(), 8)
+                tag = about
                 setOnClickListener { action() }
+                remote()
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
         tool("🔀︎", false, "Karışık oynat") { list.randomOrNull()?.let { playEpisode(it) } }
         tool("▦", grid, "Izgara") { prefs.edit().putBoolean("epGrid", true).apply(); drawDetail() }
@@ -1384,7 +1486,10 @@ class MainActivity : Activity() {
             out.addView(label(if (epFailed) "Bölümler alınamadı. Tekrar denemek için dokun." else "Bölümler yükleniyor...",
                 14f, muted).apply {
                 setPadding(0, dp(16), 0, dp(16))
-                if (epFailed && c != null) setOnClickListener { loadEpisodes(c); drawDetail() }
+                if (epFailed && c != null) {
+                    setOnClickListener { loadEpisodes(c); drawDetail() }
+                    remote()
+                }
             })
             return out
         }
@@ -1397,12 +1502,15 @@ class MainActivity : Activity() {
                 setPadding(dp(14), dp(9), dp(14), dp(9))
                 if (n == season) background = shape(0xFF2A2E3A.toInt(), 8)
                 setOnClickListener { season = n; epLimit = 30; drawDetail() }
+                remote()
+                tag = "season$n"
             }
             if (n == season) chosen = tab
             seasons.addView(tab)
         }
         val strip = HorizontalScrollView(this)
         strip.isHorizontalScrollBarEnabled = false
+        strip.isFocusable = false
         strip.addView(seasons)
         strip.post { chosen?.let { strip.scrollTo(it.left - dp(40), 0) } }
         out.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -1462,6 +1570,7 @@ class MainActivity : Activity() {
             box.addView(texts, if (grid) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
             box.setOnClickListener { playEpisode(c) }
             box.setOnLongClickListener { menu(c); true }
+            box.remote().tag = "ep:" + c.url
             return box
         }
 
@@ -1484,6 +1593,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             background = shape(0xFF2A2E3A.toInt(), 10)
             setOnClickListener { epLimit += 30; drawDetail() }
+            remote()
+            tag = "next"
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
         return out
     }
@@ -1763,7 +1874,8 @@ class MainActivity : Activity() {
         }
         val page = view.visibility == View.VISIBLE
         if (!home && seasons == null && group != RESUME) rows = sorted(rows.filterNotNull())
-        grid.numColumns = listOf(1, 3, 2, 2)[mode()]
+        grid.numColumns = maxOf(listOf(1, 3, 2, 2)[mode()],
+            resources.configuration.screenWidthDp / listOf(420, 130, 220, 180)[mode()])
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
         title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
         brand.visibility = if (home && !page) View.VISIBLE else View.GONE
@@ -1771,7 +1883,10 @@ class MainActivity : Activity() {
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
         selector.visibility = tabs.visibility
-        if (tabs.visibility != View.VISIBLE) picker.visibility = View.GONE
+        if (tabs.visibility != View.VISIBLE) {
+            picker.visibility = View.GONE
+            (grid.parent as ViewGroup).descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
         if (selector.visibility == View.VISIBLE) fillSelector()
         find.visibility = if (page) View.GONE else View.VISIBLE
         gear.visibility = if (home && !page) View.VISIBLE else View.GONE
@@ -1786,12 +1901,19 @@ class MainActivity : Activity() {
             if (infoUrl != current.url) loadInfo(current)
         }
         tabs.removeAllViews()
+        val onTabs = tabs.hasFocus()
         for ((name, t) in listOf("Kanallar" to 3, "Filmler" to 1, "Diziler" to 2)) {
             val v = label(name, 16f, if (t == tab) accent else dim)
             v.gravity = Gravity.CENTER
             v.background = pressable(if (t == tab) card else bg)
             v.setOnClickListener { setTab(t) }
+            v.remote()
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(56), 1f))
+        }
+        if (onTabs) tabs.getChildAt(listOf(3, 1, 2).indexOf(tab))?.requestFocus()
+        if (tv && !page) grid.post {
+            if (currentFocus == null && detailBox?.visibility != View.VISIBLE)
+                if (rows.isEmpty()) gear.requestFocus() else grid.requestFocus()
         }
         count.text = if (rows.isNotEmpty()) "" else if (all.isEmpty()) "⚙ simgesinden bir liste ekle" else "Burada henüz bir şey yok"
         count.visibility = if (rows.isEmpty() && !page) View.VISIBLE else View.GONE
@@ -1836,7 +1958,7 @@ class MainActivity : Activity() {
         slide(-1)
         target?.let { restore(it, playing) }
         if (detail != null && eps == null && view.visibility != View.VISIBLE) {
-            detailBox?.visibility = View.VISIBLE
+            showDetail(true)
             drawDetail()
         }
     }
@@ -2036,10 +2158,10 @@ class MainActivity : Activity() {
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
         if (askFor == c.url) player.pause() else player.play()     // soru cevaplanana kadar bekler
         player.prepare()
-        detailBox?.visibility = View.GONE
+        showDetail(false)
         view.visibility = View.VISIBLE
         showControls()
-        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
+        if (tv || resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
         prefs.edit().putString(recentName, (listOf(c.url) + (recent() - c.url)).take(50).joinToString("\n")).apply()
         render()
         if (askFor == c.url) resumeDialog(c)
@@ -2383,6 +2505,7 @@ class MainActivity : Activity() {
         val open = picker.visibility == View.VISIBLE
         val arrow = if (open) sign(0f, .65f, .5f, .3f, 1f, .65f) else sign(0f, .35f, .5f, .7f, 1f, .35f)
         fillRow(selector, current, if (open) card else rowColor, arrow)
+        selector.remote()
         selector.setOnClickListener { if (picker.visibility == View.VISIBLE) closePicker() else openPicker() }
     }
 
@@ -2397,6 +2520,9 @@ class MainActivity : Activity() {
             remove.gravity = Gravity.CENTER
             remove.background = pressable(rowColor)
             remove.setOnClickListener { closePicker(); confirmDelete(id, p.optString("name")) }
+            remove.remote()
+            row.remote()
+            row.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             row.addView(remove, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
             row.setOnClickListener { closePicker(); if (id != active) switchTo(id) }
             row.setOnLongClickListener { closePicker(); editProfile(p); true }
@@ -2406,6 +2532,9 @@ class MainActivity : Activity() {
         picker.addView(box)
         picker.visibility = View.VISIBLE
         picker.scrollTo(0, 0)
+        // Liste açıkken kumanda arkadaki içeriğe geçmesin.
+        (grid.parent as ViewGroup).descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        box.getChildAt(0)?.requestFocus()
         box.translationY = -dp(40).toFloat()
         box.alpha = 0f
         box.animate().translationY(0f).alpha(1f).setDuration(200).start()
@@ -2414,7 +2543,9 @@ class MainActivity : Activity() {
 
     private fun closePicker() {
         picker.visibility = View.GONE
+        (grid.parent as ViewGroup).descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         fillSelector()
+        selector.requestFocus()
     }
 
     private fun showProfiles() {
@@ -2623,8 +2754,9 @@ class MainActivity : Activity() {
         return out
     }
 
-    private fun pickFile() = startActivityForResult(
-        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+    private fun pickFile() = runCatching { startActivityForResult(
+        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1) }
+        .onFailure { toast("Bu cihazda dosya seçici yok") }.let { }
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data ?: return
@@ -2645,6 +2777,7 @@ class MainActivity : Activity() {
     private fun fullscreen(on: Boolean) {
         // Otomatik döndür kapalıyken ekran sabit kalır, açıkken telefonu izler.
         val auto = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+        if (tv) return setFull(true)
         requestedOrientation = if (on) { if (auto) 6 else 0 } else { if (auto) 1 else -1 }
         setFull(on)
     }
@@ -2655,6 +2788,7 @@ class MainActivity : Activity() {
         (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else bg)
         window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
         view.post { applyScale() }
+        overscan(on)
         header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
         // Tam ekranda çentik / ön kamera şeridi de kullanılır.
@@ -2671,10 +2805,21 @@ class MainActivity : Activity() {
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
     }
 
+    // Bazı televizyonlar kenarları keser.
+    private fun overscan(video: Boolean) {
+        if (!tv) return
+        val x = if (video) 0 else dp(24)
+        val y = if (video) 0 else dp(12)
+        (panel.parent as View).setPadding(x, y, x, y)
+    }
+
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
         if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
-        else if (detailBox?.visibility == View.VISIBLE) drawDetail()
+        else {
+            render()
+            if (detailBox?.visibility == View.VISIBLE) drawDetail()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -2683,7 +2828,9 @@ class MainActivity : Activity() {
             detailBox?.visibility == View.VISIBLE -> closeDetail()
             sheet != null -> closeSheet()
             picker.visibility == View.VISIBLE -> closePicker()
-            full -> fullscreen(false)
+            tv && view.visibility == View.VISIBLE && controls.visibility == View.VISIBLE ->
+                controls.visibility = View.GONE
+            full && !tv -> fullscreen(false)
             view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
             else -> super.onBackPressed()
         }
