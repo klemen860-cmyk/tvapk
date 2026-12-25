@@ -910,18 +910,52 @@ class MainActivity : Activity() {
         fetchInfo(target, type) { j, note -> if (infoUrl == c.url) fill(target, j, note) }
     }
 
+    // Xtream girişinde liste M3U olarak gelirse kayıtlarda sunucu numarası yoktur;
+    // dizi adından, filmde linkin sonundan bulunur. Ağ iş parçacığında çağrılır.
+    @Volatile private var seriesIds: Pair<String, Map<String, String>>? = null
+
+    private fun plain(name: String) = name.replace(scoreText, "").replace(Regex("\\s+"), " ").trim().lowercase()
+
+    private fun serverId(c: Ch): String? {
+        key(c)?.let { return it }
+        if (prefs.getString("server", "") == "") return null
+        if (c.url.startsWith("show:")) {
+            val account = "$active|${prefs.getString("server", "")}|${prefs.getString("user", "")}"
+            val ids = seriesIds?.takeIf { it.first == account }?.second ?: runCatching {
+                val a = JSONArray(api("get_series"))
+                val found = HashMap<String, String>()
+                for (i in 0 until a.length()) {
+                    val o = a.getJSONObject(i)
+                    val id = o.optString("series_id")
+                    found[plain(o.optString("name"))] = id
+                    // "TR: Ad (2020)" gibi süslü adlar yalın adla da bulunsun.
+                    searchTitles(o.optString("name")).lastOrNull()?.let { found.getOrPut(plain(it.first)) { id } }
+                }
+                seriesIds = account to found
+                found
+            }.getOrNull() ?: return null
+            val id = ids[plain(c.name)] ?: searchTitles(c.name).lastOrNull()?.let { ids[plain(it.first)] }
+            return id?.let { "s:$it" }
+        }
+        if (!c.url.contains("/" + prefs.getString("user", "") + "/")) return null
+        return Regex("/(\\d+)\\.[A-Za-z0-9]+$").find(c.url)?.let { "m:" + it.groupValues[1] }
+    }
+
     // Önce sunucudan, eksik kalanlar TMDb'den; her aşamada show çağrılır.
     private fun fetchInfo(target: Ch, type: String?, show: (JSONObject, String) -> Unit) {
-        val id = key(target)
         val name = if (type == "tv") episodeOf(target.name)?.show ?: target.name else target.name
         val apiKey = prefs.getString("tmdb", "")!!
         thread {
+            val id = if (type == null) null else serverId(target)
             val j = id?.let { runCatching {
                 val action = if (it.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
                 JSONObject(api(action + it.drop(2))).getJSONObject("info")
             }.getOrNull() } ?: JSONObject()
             // Sunucu arka plan resmini liste olarak verir.
             j.optJSONArray("backdrop_path")?.let { j.put("backdrop_path", it.optString(0)) }
+            // Sunucunun verdiği TMDb numarası adla aramaktan daha doğrudur.
+            val known = value(j, "tmdb_id").ifEmpty { value(j, "tmdb") }.toIntOrNull() ?: 0
+            if (known > 0) j.put("tmdb_id", known)
             fun publish(note: String) {
                 val copy = JSONObject(j.toString())
                 runOnUiThread { show(copy, note) }
@@ -936,7 +970,7 @@ class MainActivity : Activity() {
             if (missing.isEmpty() && target.logo != null) return@thread
             publish("TMDb'den bilgi alınıyor...")
             runCatching {
-                val found = tmdb(apiKey, type, name)
+                val found = tmdb(apiKey, type, name, known)
                 if (found == null) publish("TMDb'de bulunamadı")
                 else {
                     for (keys in missing) value(found, keys[0]).let { if (it != "") j.put(keys[0], it) }
@@ -964,10 +998,12 @@ class MainActivity : Activity() {
     }
 
     // TMDb kaydını, sunucu bilgisiyle aynı alan adlarına çevirir.
-    private fun tmdb(apiKey: String, type: String, name: String): JSONObject? {
-        tmdbCache["$type:$name"]?.let { return JSONObject(it) }
-        var id = 0
-        for ((title, year) in searchTitles(name)) {
+    private fun tmdb(apiKey: String, type: String, name: String, known: Int = 0): JSONObject? {
+        val cacheKey = "$type:$name:$known"
+        tmdbCache[cacheKey]?.let { return JSONObject(it) }
+        // Sunucudaki numara hatalıysa adla aranır.
+        var id = if (known > 0 && runCatching { tmdbGet(apiKey, "$type/$known?language=tr-TR") }.isSuccess) known else 0
+        for ((title, year) in if (id == 0) searchTitles(name) else listOf()) {
             val filter = year?.let { (if (type == "tv") "&first_air_date_year=" else "&year=") + it } ?: ""
             val results = tmdbGet(apiKey, "search/$type?language=tr-TR&query=${URLEncoder.encode(title, "UTF-8")}$filter")
                 .getJSONArray("results")
@@ -1007,7 +1043,7 @@ class MainActivity : Activity() {
             .put("cast", names(credits?.optJSONArray("cast"), 8))
             .put("releasedate", value(d, if (type == "tv") "first_air_date" else "release_date"))
             .put("poster", value(d, "poster_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w342$it" })
-        tmdbCache["$type:$name"] = out.toString()
+        tmdbCache[cacheKey] = out.toString()
         return out
     }
 
@@ -1414,6 +1450,14 @@ class MainActivity : Activity() {
             val plots = HashMap<Int, String>()
             val found = if (c.url.startsWith("series:"))
                 runCatching { fetchEpisodes(c, details, plots) }.getOrNull() else local
+            if (c.url.startsWith("show:")) serverId(c)?.let { id -> runCatching {
+                val extra = HashMap<String, JSONObject>()
+                val theirs = fetchEpisodes(Ch(c.name, "series:" + id.drop(2), c.group), extra, plots)
+                    .associateBy { e -> episodeOf(e.name)?.let { it.season to it.number } }
+                for (e in local) episodeOf(e.name)?.let { n ->
+                    theirs[n.season to n.number]?.let { extra[it.url] }?.let { details[e.url] = it }
+                }
+            } }
             runOnUiThread {
                 if (detail !== c) return@runOnUiThread
                 epFailed = found == null
