@@ -1189,6 +1189,16 @@ class MainActivity : Activity() {
         }, 1500)
     }
 
+    private fun firstPicture(v: ImageView, urls: List<String>, i: Int = 0, left: Int = 40) {
+        val url = urls.getOrNull(i) ?: return
+        poster(v, url, 240)
+        if (v.drawable != null || left == 0) return
+        v.postDelayed({
+            if (v.drawable == null)
+                firstPicture(v, urls, if (failed.containsKey(url)) i + 1 else i, left - 1)
+        }, 700)
+    }
+
     private fun rounded(v: View) {
         v.clipToOutline = true
         v.outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -1437,7 +1447,7 @@ class MainActivity : Activity() {
     private var epInfo = mapOf<String, JSONObject>()        // sunucunun bölüm bilgisi
     private var seasonPlots = mapOf<Int, String>()
     private val seasonData = HashMap<Int, JSONObject>()     // TMDb sezon bilgisi
-    private val seasonAsked = HashSet<Int>()
+    private val seasonAsked = HashSet<String>()
     private var season = 1
     private var epLimit = 30
     private var epFailed = false
@@ -1476,9 +1486,13 @@ class MainActivity : Activity() {
         val c = detail ?: return
         val id = detailInfo.optString("tmdb_id")
         val apiKey = prefs.getString("tmdb", "")!!
-        if (id == "" || id == "0" || apiKey == "" || !seasonAsked.add(n)) return
+        if (apiKey == "" || !seasonAsked.add("$id:$n")) return
         thread {
-            val found = runCatching { tmdbGet(apiKey, "tv/$id/season/$n?language=tr-TR") }.getOrNull() ?: return@thread
+            fun ask(show: String) = if (show == "" || show == "0") null
+                else runCatching { tmdbGet(apiKey, "tv/$show/season/$n?language=tr-TR") }.getOrNull()
+            val found = ask(id)
+                ?: ask(runCatching { tmdb(apiKey, "tv", c.name)?.optString("tmdb_id") }.getOrNull() ?: "")
+                ?: return@thread
             runOnUiThread {
                 if (detail !== c) return@runOnUiThread
                 seasonData[n] = found
@@ -1624,7 +1638,10 @@ class MainActivity : Activity() {
             val server = epInfo[c.url] ?: JSONObject()
             val t = tmdbEps[number] ?: JSONObject()
             val still = value(t, "still_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w300$it" }
-            val image = value(server, "movie_image").ifEmpty { still }.ifEmpty { c.logo ?: "" }.ifEmpty { null }
+            // Önce TMDb karesi, sonra sunucunun resmi, en son dizi afişi.
+            val images = listOf(still, value(server, "movie_image"), value(server, "cover_big"), c.logo ?: "")
+                .filter { it.startsWith("http") }.distinct()
+            val story = value(t, "overview").ifEmpty { value(server, "plot") }.ifEmpty { value(server, "overview") }
             val minutes = (server.optInt("duration_secs") / 60).takeIf { it > 0 } ?: t.optInt("runtime")
             val date = value(server, "releasedate").ifEmpty { value(server, "air_date") }.ifEmpty { value(t, "air_date") }
             val day = runCatching {
@@ -1642,7 +1659,11 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(if (wide) 48 else 32), -2))
             val frame = FrameLayout(this)
             rounded(frame)
-            frame.addView(picture(image, 240), FrameLayout.LayoutParams(-1, -1))
+            frame.addView(ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(0x33888888)
+                firstPicture(this, images)
+            }, FrameLayout.LayoutParams(-1, -1))
             val w = resume.firstOrNull { it.ch.url == c.url }
             if (w != null && w.dur > 0) frame.addView(
                 ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -1656,12 +1677,24 @@ class MainActivity : Activity() {
                 else LinearLayout.LayoutParams(dp(wideThumb), dp(wideThumb * 9 / 16)))
             val texts = column()
             texts.setPadding(if (grid) 0 else dp(14), if (grid) dp(6) else 0, 0, 0)
-            texts.addView(label((if (c.url in watched) "✓ " else "") + (if (grid) "$number. " else "") + c.name,
-                if (grid) 13f else 15f, white).apply {
-                setTypeface(null, 1); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            })
+            val name = (if (c.url in watched) "✓ " else "") + (if (grid) "$number. " else "") + c.name
             val sub = listOf(length, day).filter { it != "" }.joinToString(" · ")
-            if (sub != "") texts.addView(label(sub, 12f, muted))
+            val heading = android.text.SpannableStringBuilder(name)
+            heading.setSpan(android.text.style.StyleSpan(1), 0, name.length, 0)
+            if (sub != "") {
+                // Geniş ekranda süre ve tarih adın yanında, dar ekranda altında.
+                heading.append(if (wide && !grid) "   " else "\n")
+                val from = heading.length
+                heading.append(sub)
+                heading.setSpan(android.text.style.RelativeSizeSpan(0.8f), from, heading.length, 0)
+                heading.setSpan(android.text.style.ForegroundColorSpan(muted), from, heading.length, 0)
+            }
+            texts.addView(label("", if (grid) 13f else if (wide) 17f else 14f, white).apply { this.text = heading })
+            if (story != "") texts.addView(label(story, if (wide && !grid) 14f else 12f, 0xFFB4B8C6.toInt()).apply {
+                maxLines = if (wide && !grid) 3 else 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(4), 0, 0)
+            })
             box.addView(texts, if (grid) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
             box.setOnClickListener { playEpisode(c) }
             box.setOnLongClickListener { menu(c); true }
@@ -1682,7 +1715,8 @@ class MainActivity : Activity() {
             }
         } else for ((c, number) in numbered) {
             out.addView(card(c, number))
-            out.addView(View(this).apply { setBackgroundColor(0x22FFFFFF) }, LinearLayout.LayoutParams(-1, dp(1)))
+            out.addView(View(this).apply { setBackgroundColor(0x22FFFFFF) },
+                LinearLayout.LayoutParams(-1, dp(1)).apply { leftMargin = dp(if (wide) 48 else 32) })
         }
         if (list.size > epLimit) out.addView(label("Daha fazla göster", 15f, white).apply {
             gravity = Gravity.CENTER
