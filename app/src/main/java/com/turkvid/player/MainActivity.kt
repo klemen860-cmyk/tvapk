@@ -298,6 +298,20 @@ class MainActivity : Activity() {
         panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         overscan(false)
+        // En alttaki satırlar çubuğun altında kalmasın: listelere çubuk kadar boşluk.
+        @Suppress("DEPRECATION")
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (!tv) {
+                val bottom = if (full) 0 else insets.stableInsetBottom
+                v.setPadding(if (full) 0 else insets.stableInsetLeft, 0, if (full) 0 else insets.stableInsetRight, 0)
+                listOf<ViewGroup>(grid, details, picker).forEach {
+                    it.clipToPadding = false
+                    it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, bottom)
+                }
+            }
+            insets
+        }
+        bars()
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
         pool.execute { runCatching { trimPosters() } }
@@ -2982,7 +2996,7 @@ class MainActivity : Activity() {
             layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
         }
-        hideBars()
+        bars()
         view.layoutParams.height = if (on) -1 else
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
@@ -2991,17 +3005,18 @@ class MainActivity : Activity() {
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
     }
 
-    // Alttaki gezinme çubuğu her zaman gizli; tam ekranda üstteki durum çubuğu da gizlenir.
-    // Ekranın altından yukarı kaydırınca çubuk kısa süre görünür.
+    // Gezinme çubuğu liste ekranında hep görünür (yarı saydam, içerik arkasından geçer);
+    // yalnızca tam ekran videoda gizlenir.
     @Suppress("DEPRECATION")
-    private fun hideBars() {
-        window.decorView.systemUiVisibility = if (full) 0x1706 else 0x1002
+    private fun bars() {
+        window.navigationBarColor = 0x99000000.toInt()
+        window.decorView.systemUiVisibility = if (full) 0x1706 else 0x300
+        window.decorView.requestApplyInsets()
     }
 
-    // Açılışta, uygulamaya dönünce ve pencere kapanınca çubuk geri gelmesin.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideBars()
+        if (hasFocus) bars()
     }
 
     // Bazı televizyonlar kenarları keser.
