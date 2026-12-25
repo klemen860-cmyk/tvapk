@@ -1189,14 +1189,37 @@ class MainActivity : Activity() {
         }, 1500)
     }
 
-    private fun firstPicture(v: ImageView, urls: List<String>, i: Int = 0, left: Int = 40) {
-        val url = urls.getOrNull(i) ?: return
-        poster(v, url, 240)
-        if (v.drawable != null || left == 0) return
-        v.postDelayed({
-            if (v.drawable == null)
-                firstPicture(v, urls, if (failed.containsKey(url)) i + 1 else i, left - 1)
-        }, 700)
+    private val thumbPool = Executors.newFixedThreadPool(4)
+    private val badThumbs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile private var thumbRound = 0      // sayfa / sezon değişince eski istekler atlanır
+
+    private fun firstPicture(v: ImageView, urls: List<String>) {
+        urls.firstOrNull()?.let { u -> images.get(u)?.let { v.setImageBitmap(it); return } }
+        val round = thumbRound
+        val width = dp(240)
+        thumbPool.execute {
+            for (url in urls) {
+                if (round != thumbRound) return@execute
+                if (System.currentTimeMillis() - (badThumbs[url] ?: 0L) < 60_000) continue
+                val found = images.get(url) ?: runCatching { stored(url) ?: download(url, width) }.getOrNull()
+                if (found == null) { badThumbs[url] = System.currentTimeMillis(); continue }
+                images.put(url, found)
+                runOnUiThread { v.setImageBitmap(found) }
+                return@execute
+            }
+        }
+    }
+
+    // Sunucular resim adresini farklı biçimlerde verebiliyor.
+    private fun imageUrl(raw: String): String {
+        val t = raw.trim().replace(" ", "%20")
+        return when {
+            t == "" || t == "null" -> ""
+            t.startsWith("http", true) -> t
+            t.startsWith("//") -> "http:$t"
+            Regex("^/[A-Za-z0-9]+\\.(jpg|png)$").matches(t) -> "https://image.tmdb.org/t/p/w300$t"
+            else -> ""
+        }
     }
 
     private fun rounded(v: View) {
@@ -1426,11 +1449,16 @@ class MainActivity : Activity() {
         if (tv) page.setPadding(dp(24), dp(12), dp(24), 0)
         scroll.addView(page)
         box.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        scroll.post {
-            scroll.scrollTo(0, scrolled)
-            val again = focused?.let { box.findViewWithTag<View>(it) }
-            (again ?: box.findViewWithTag<View>("main"))?.requestFocus()
-        }
+        // İlk çizimden önce eski konuma getirilir.
+        scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                scroll.scrollTo(0, scrolled)
+                val again = focused?.let { box.findViewWithTag<View>(it) }
+                (again ?: box.findViewWithTag<View>("main"))?.requestFocus()
+                return true
+            }
+        })
         box.addView(label("←", 24f, white).apply {
             tag = "back"
             remote()
@@ -1496,7 +1524,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (detail !== c) return@runOnUiThread
                 seasonData[n] = found
-                if (detailBox?.visibility == View.VISIBLE) drawDetail()
+                if (detailBox?.visibility == View.VISIBLE && n == season) drawEpisodes()
             }
         }
     }
@@ -1516,6 +1544,7 @@ class MainActivity : Activity() {
         val popup = PopupWindow(scroll, dp(280), height, true)
         popup.setBackgroundDrawable(shape(0xFF1F2330.toInt(), 10, 0x33FFFFFF))
         popup.elevation = dp(12).toFloat()
+        popup.animationStyle = 0
         var chosen: View? = null
         for ((n, list) in showSeasons) {
             val on = n == season
@@ -1530,7 +1559,7 @@ class MainActivity : Activity() {
                 popup.dismiss()
                 season = n
                 epLimit = 30
-                drawDetail()
+                drawEpisodes()
             }
             row.remote()
             if (on) chosen = row
@@ -1554,12 +1583,27 @@ class MainActivity : Activity() {
         askResume(c) { play(c, list) }
     }
 
+    private fun drawEpisodes() {
+        val box = detailBox ?: return
+        val old = box.findViewWithTag<View>("episodes") ?: return drawDetail()
+        val parent = old.parent as ViewGroup
+        val focused = old.findFocus()?.tag
+        val fresh = episodeSection(resources.configuration.screenWidthDp >= 600)
+        // Önce yenisi eklenir: seçim başka yere atlayıp sayfayı kaydırmasın.
+        parent.addView(fresh, parent.indexOfChild(old), old.layoutParams)
+        if (focused != null) (fresh.findViewWithTag<View>(focused)
+            ?: fresh.findViewWithTag<View>("season") ?: fresh.findViewWithTag<View>("season$season"))?.requestFocus()
+        parent.removeView(old)
+    }
+
     private fun episodeSection(wide: Boolean): View {
         val white = 0xFFE4E6EF.toInt()
         val muted = 0xFF8D93A6.toInt()
         val side = dp(if (wide) 24 else 16)
         val out = column()
         out.setPadding(side, 0, side, dp(32))
+        out.tag = "episodes"
+        thumbRound++
         val list = showSeasons[season].orEmpty()
         val grid = prefs.getBoolean("epGrid", false)
 
@@ -1578,8 +1622,8 @@ class MainActivity : Activity() {
                 remote()
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
         tool("🔀︎", false, "Karışık oynat") { list.randomOrNull()?.let { playEpisode(it) } }
-        tool("▦", grid, "Izgara") { prefs.edit().putBoolean("epGrid", true).apply(); drawDetail() }
-        tool("☰", !grid, "Liste") { prefs.edit().putBoolean("epGrid", false).apply(); drawDetail() }
+        tool("▦", grid, "Izgara") { prefs.edit().putBoolean("epGrid", true).apply(); drawEpisodes() }
+        tool("☰", !grid, "Liste") { prefs.edit().putBoolean("epGrid", false).apply(); drawEpisodes() }
         out.addView(head)
 
         if (list.isEmpty()) {
@@ -1601,7 +1645,7 @@ class MainActivity : Activity() {
                 setTypeface(null, if (n == season) 1 else 0)
                 setPadding(dp(14), dp(9), dp(14), dp(9))
                 if (n == season) background = shape(0xFF2A2E3A.toInt(), 8)
-                setOnClickListener { season = n; epLimit = 30; drawDetail() }
+                setOnClickListener { season = n; epLimit = 30; drawEpisodes() }
                 remote()
                 tag = "season$n"
             }
@@ -1632,6 +1676,9 @@ class MainActivity : Activity() {
         val extra = data?.optJSONArray("episodes")
         val tmdbEps = (0 until (extra?.length() ?: 0)).map { extra!!.getJSONObject(it) }
             .associateBy { it.optInt("episode_number") }
+        // M3U'da her bölümün ayrı resmi varsa o kullanılır (hepsi aynıysa o dizi afişidir).
+        val own = list.size < 2 || list.map { it.logo }.distinct().size > 1
+        val listed = detail?.url?.startsWith("show:") == true && own
         val watched = set("seen")
 
         fun card(c: Ch, number: Int): View {
@@ -1639,8 +1686,10 @@ class MainActivity : Activity() {
             val t = tmdbEps[number] ?: JSONObject()
             val still = value(t, "still_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w300$it" }
             // Önce TMDb karesi, sonra sunucunun resmi, en son dizi afişi.
-            val images = listOf(still, value(server, "movie_image"), value(server, "cover_big"), c.logo ?: "")
-                .filter { it.startsWith("http") }.distinct()
+            val logo = c.logo ?: ""
+            val images = listOf(if (listed) logo else "", still, value(server, "movie_image"),
+                value(server, "cover_big"), logo, detailInfo.optString("backdrop_path"))
+                .map { imageUrl(it) }.filter { it != "" }.distinct()
             val story = value(t, "overview").ifEmpty { value(server, "plot") }.ifEmpty { value(server, "overview") }
             val minutes = (server.optInt("duration_secs") / 60).takeIf { it > 0 } ?: t.optInt("runtime")
             val date = value(server, "releasedate").ifEmpty { value(server, "air_date") }.ifEmpty { value(t, "air_date") }
@@ -1721,7 +1770,7 @@ class MainActivity : Activity() {
         if (list.size > epLimit) out.addView(label("Daha fazla göster", 15f, white).apply {
             gravity = Gravity.CENTER
             background = shape(0xFF2A2E3A.toInt(), 10)
-            setOnClickListener { epLimit += 30; drawDetail() }
+            setOnClickListener { epLimit += 30; drawEpisodes() }
             remote()
             tag = "next"
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
@@ -2172,10 +2221,19 @@ class MainActivity : Activity() {
     }
 
     private fun download(url: String, w: Int): Bitmap? {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", UA)
-        c.connectTimeout = 10000
-        c.readTimeout = 10000
+        var address = URL(url)
+        var c: HttpURLConnection
+        var hops = 0
+        while (true) {
+            c = address.openConnection() as HttpURLConnection
+            c.setRequestProperty("User-Agent", UA)
+            c.connectTimeout = 10000
+            c.readTimeout = 10000
+            val next = if (c.responseCode in 300..399) c.getHeaderField("Location") else null
+            if (next == null || hops++ >= 5) break
+            address = URL(address, next)
+            c.disconnect()
+        }
         val bytes = c.inputStream.use { it.readBytes() }
         val o = BitmapFactory.Options()
         o.inJustDecodeBounds = true
@@ -2976,6 +3034,7 @@ class MainActivity : Activity() {
         controls.removeCallbacks(tick)
         player.release()
         pool.shutdownNow()
+        thumbPool.shutdownNow()
         turns.disable()
         super.onDestroy()
     }
