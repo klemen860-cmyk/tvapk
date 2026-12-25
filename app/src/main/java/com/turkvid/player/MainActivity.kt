@@ -1443,6 +1443,49 @@ class MainActivity : Activity() {
         }
     }
 
+    private var seasonPopup: PopupWindow? = null
+
+    private fun seasonMenu(anchor: View) {
+        val white = 0xFFE4E6EF.toInt()
+        val muted = 0xFF8D93A6.toInt()
+        val blue = 0xFF7FB0FF.toInt()
+        val items = column()
+        items.setPadding(dp(8), dp(8), dp(8), dp(8))
+        val scroll = ScrollView(this)
+        scroll.isFocusable = false
+        scroll.addView(items)
+        val height = minOf(dp(46 * showSeasons.size + 16), resources.displayMetrics.heightPixels * 6 / 10)
+        val popup = PopupWindow(scroll, dp(280), height, true)
+        popup.setBackgroundDrawable(shape(0xFF1F2330.toInt(), 10, 0x33FFFFFF))
+        popup.elevation = dp(12).toFloat()
+        var chosen: View? = null
+        for ((n, list) in showSeasons) {
+            val on = n == season
+            val row = LinearLayout(this)
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(12), 0, dp(12), 0)
+            if (on) row.background = shape(0xFF2C3A57.toInt(), 8)
+            row.addView(label(if (on) "✓" else "", 16f, blue), LinearLayout.LayoutParams(dp(30), -2))
+            row.addView(label("$n. Sezon", 15f, if (on) blue else white), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(label("${list.size} bölüm", 13f, if (on) blue else muted))
+            row.setOnClickListener {
+                popup.dismiss()
+                season = n
+                epLimit = 30
+                drawDetail()
+            }
+            row.remote()
+            if (on) chosen = row
+            items.addView(row, LinearLayout.LayoutParams(-1, dp(46)))
+        }
+        seasonPopup = popup
+        popup.showAsDropDown(anchor, 0, dp(4))
+        // Seçili sezon görünür olsun; kumanda da oradan başlar.
+        scroll.post {
+            chosen?.let { scroll.scrollTo(0, it.top - height / 3); it.requestFocus() }
+        }
+    }
+
     private fun code(c: Ch) = episodeOf(c.name)?.let { "S%02dE%02d".format(it.season, it.number) } ?: ""
 
     private fun playEpisode(c: Ch) {
@@ -1495,7 +1538,6 @@ class MainActivity : Activity() {
         }
 
         val seasons = LinearLayout(this)
-        var chosen: View? = null
         for (n in showSeasons.keys) {
             val tab = label("$n. Sezon", 14f, if (n == season) white else muted).apply {
                 setTypeface(null, if (n == season) 1 else 0)
@@ -1505,15 +1547,24 @@ class MainActivity : Activity() {
                 remote()
                 tag = "season$n"
             }
-            if (n == season) chosen = tab
             seasons.addView(tab)
         }
-        val strip = HorizontalScrollView(this)
-        strip.isHorizontalScrollBarEnabled = false
-        strip.isFocusable = false
-        strip.addView(seasons)
-        strip.post { chosen?.let { strip.scrollTo(it.left - dp(40), 0) } }
-        out.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        // Sezonlar ekrana sığıyorsa yan yana, sığmıyorsa açılır liste.
+        seasons.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val room = resources.displayMetrics.widthPixels - 2 * side - if (tv) dp(96) else 0
+        if (seasons.measuredWidth <= room)
+            out.addView(seasons, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        else {
+            val pick = label("$season. Sezon   ▾", 15f, white).apply {
+                setTypeface(null, 1)
+                background = shape(0xFF2A2E3A.toInt(), 8)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                tag = "season"
+                setOnClickListener { seasonMenu(it) }
+                remote()
+            }
+            out.addView(pick, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        }
 
         loadSeason(season)
         val data = seasonData[season]
@@ -2815,6 +2866,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
+        seasonPopup?.dismiss()
         if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
         else {
             render()
