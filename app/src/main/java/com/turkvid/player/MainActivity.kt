@@ -123,7 +123,6 @@ class MainActivity : Activity() {
     private var eps: List<Ch>? = null
     private var series: Ch? = null
     private var homeSpot: Spot? = null        // geri dönünce listede kalınan yerler
-    private var seriesSpot: Spot? = null
     private var playSpot: Spot? = null
     private var tapped: Ch? = null            // listede en son seçilen
     private lateinit var find: View
@@ -849,7 +848,8 @@ class MainActivity : Activity() {
             if (apiKey == "" || type == null) return@thread
             val fields = listOf(listOf("genre"), listOf("rating"), listOf("plot", "description"), listOf("director"),
                 listOf("cast", "actors"), listOf("releasedate", "releaseDate", "release_date"),
-                listOf("backdrop_path"), listOf("country"), listOf("age", "mpaa_rating"))
+                listOf("backdrop_path"), listOf("country"), listOf("age", "mpaa_rating")) +
+                if (type == "tv") listOf(listOf("status")) else listOf()
             val missing = fields.filter { keys -> keys.all { value(j, it) == "" || (it == "rating" && value(j, it).toDoubleOrNull() == 0.0) } }
             if (missing.isEmpty() && target.logo != null) return@thread
             publish("TMDb'den bilgi alınıyor...")
@@ -859,6 +859,7 @@ class MainActivity : Activity() {
                 else {
                     for (keys in missing) value(found, keys[0]).let { if (it != "") j.put(keys[0], it) }
                     j.put("poster", value(found, "poster"))
+                    j.put("tmdb_id", value(found, "tmdb_id"))
                     publish("Eksik bilgiler TMDb'den tamamlandı. Bu ürün TMDB API'sini kullanır ancak TMDB tarafından onaylanmamıştır.")
                 }
             }.onFailure {
@@ -912,6 +913,8 @@ class MainActivity : Activity() {
         } ?: ""
         val out = JSONObject()
             .put("age", age)
+            .put("tmdb_id", id)
+            .put("status", value(d, "status"))
             .put("country", names(d.optJSONArray("production_countries"), 2))
             .put("backdrop_path", value(d, "backdrop_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w1280$it" })
             .put("genre", names(d.optJSONArray("genres"), 5))
@@ -1015,12 +1018,20 @@ class MainActivity : Activity() {
         detailFrom = rows.filterNotNull().filter { it.url != "" && !isShow(it) }
         detailInfo = JSONObject()
         detailNote = ""
+        showSeasons = sortedMapOf()
+        epInfo = mapOf()
+        seasonPlots = mapOf()
+        seasonData.clear()
+        seasonAsked.clear()
+        epLimit = 30
+        season = 1
         val box = FrameLayout(this)
         box.setBackgroundColor(0xFF1B1E26.toInt())
         box.isClickable = true                 // alttaki listeye dokunulmasın
         addContentView(box, ViewGroup.LayoutParams(-1, -1))
         detailBox = box
         drawDetail()
+        if (isShow(c)) loadEpisodes(c)
         fetchInfo(c, if (isShow(c)) "tv" else "movie") { j, note ->
             if (detail === c) {
                 detailInfo = j
@@ -1045,8 +1056,23 @@ class MainActivity : Activity() {
     private fun picture(url: String?, width: Int) = ImageView(this).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         poster(this, url, width)
-        // Aynı resim o sırada listede iniyorsa biraz sonra tekrar bakılır.
-        if (drawable == null) postDelayed({ if (drawable == null) poster(this, url, width) }, 2000)
+        // Aynı resim o sırada iniyorsa sonra tekrar bakılır.
+        if (url != null) wait(this, url, width, 20)
+    }
+
+    private fun wait(v: ImageView, url: String, width: Int, left: Int) {
+        if (v.drawable != null || left == 0) return
+        v.postDelayed({
+            if (v.drawable == null) { poster(v, url, width); wait(v, url, width, left - 1) }
+        }, 1500)
+    }
+
+    private fun rounded(v: View) {
+        v.clipToOutline = true
+        v.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, o: android.graphics.Outline) =
+                o.setRoundRect(0, 0, view.width, view.height, dp(8).toFloat())
+        }
     }
 
     private fun fade(direction: android.graphics.drawable.GradientDrawable.Orientation, vararg colors: Long) =
@@ -1090,10 +1116,17 @@ class MainActivity : Activity() {
                 setPadding(dp(12), dp(5), dp(12), dp(5))
             }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
         }
+        chip(when (first("status")) {
+            "Returning Series" -> "Devam ediyor"
+            "Ended" -> "Sona erdi"
+            "Canceled" -> "İptal edildi"
+            else -> ""
+        }, 0xFF7FB0FF.toInt())
         chip(Regex("(19|20)\\d\\d").find(first("releasedate", "releaseDate", "release_date"))?.value
             ?: Regex("\\(((19|20)\\d\\d)\\)").find(c.name)?.groupValues?.get(1) ?: "")
         chip("Yaş: " + first("age", "mpaa_rating").ifEmpty { "veri yok" })
-        chip(first("genre").ifEmpty { c.group }.split(",", "/")[0].trim())
+        chip(first("genre").ifEmpty { c.group }.split(",", "/").map { it.trim() }
+            .filter { it != "" }.take(if (show) 3 else 1).joinToString(" · "))
         chip(first("country").split(",")[0].trim())
         val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
         if (score > 0) chip("★ " + (Math.round(score * 10) / 10.0).toString().removeSuffix(".0"), 0xFFF5C542.toInt())
@@ -1107,24 +1140,36 @@ class MainActivity : Activity() {
 
         val buttons = LinearLayout(this)
         buttons.gravity = Gravity.CENTER_VERTICAL
+        val every = showSeasons.values.flatten()
+        val halfway = resume.firstOrNull { w -> every.any { it.url == w.ch.url } }
+        val next = halfway?.let { w -> every.first { it.url == w.ch.url } }
+            ?: every.firstOrNull { it.url !in set("seen") } ?: every.firstOrNull()
         val main = LinearLayout(this)
         main.gravity = Gravity.CENTER
         main.background = shape(0xFFF2F3F7.toInt(), 10)
+        main.setPadding(dp(14), 0, dp(14), 0)
         main.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_play); setColorFilter(0xFF14161C.toInt())
         }, LinearLayout.LayoutParams(dp(24), dp(24)))
-        main.addView(label(if (show) "Bölümler" else "Oynat", 16f, 0xFF14161C.toInt()).apply {
-            setTypeface(null, 1); setPadding(dp(8), 0, 0, 0)
+        val words = column()
+        words.setPadding(dp(8), 0, 0, 0)
+        words.addView(label(if (halfway != null) "Devam et" else "Oynat", 16f, 0xFF14161C.toInt()).apply {
+            setTypeface(null, 1)
         })
+        if (show) words.addView(label(next?.let { code(it) + " · " + it.name }
+            ?: "Bölümler yükleniyor...", 11f, 0xFF555A68.toInt()).apply {
+            setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+        })
+        main.addView(words, LinearLayout.LayoutParams(-2, -2))
         main.setOnClickListener {
             when {
-                c.url.startsWith("series:") -> episodes(c)
-                show -> openSeries(c, showEps[c.url].orEmpty())
+                show -> next?.let { playEpisode(it) }
                 group == RESUME -> openResume(c)
                 else -> askResume(c) { play(c, if (c in detailFrom) detailFrom else listOf(c)) }
             }
         }
-        buttons.addView(main, LinearLayout.LayoutParams(if (wide) dp(132) else 0, dp(54), if (wide) 0f else 1f))
+        buttons.addView(main, LinearLayout.LayoutParams(if (!wide) 0 else if (show) dp(240) else dp(132),
+            dp(56), if (wide) 0f else 1f))
         fun square(icon: Int, about: String, action: (View) -> Unit) = control(icon).apply {
             background = shape(0x22FFFFFF, 10, 0x33FFFFFF)
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -1142,7 +1187,6 @@ class MainActivity : Activity() {
             val watched = c.url in set("seen")
             square(R.drawable.ic_check, "İzlendi") { seen(c.url, !watched); drawDetail() }
                 .apply { if (watched) setColorFilter(0xFF4CD07D.toInt()) }
-            square(R.drawable.ic_download, "İndir") { saveFile(c) }
             square(R.drawable.ic_dots, "Diğer") {
                 val p = PopupMenu(this, it)
                 p.menu.add(0, 1, 0, "Linki kopyala")
@@ -1160,6 +1204,19 @@ class MainActivity : Activity() {
                 p.show()
             }.rotation = 90f
         }
+
+        if (show) square(R.drawable.ic_dots, "Diğer") {
+            val list = showSeasons[season].orEmpty()
+            val p = PopupMenu(this, it)
+            p.menu.add(0, 1, 0, "Sezonu izlendi işaretle")
+            p.menu.add(0, 2, 0, "Sezonun izlendi işaretini kaldır")
+            p.setOnMenuItemClickListener { item ->
+                list.forEach { e -> seen(e.url, item.itemId == 1) }
+                drawDetail()
+                true
+            }
+            p.show()
+        }.rotation = 90f
 
         val people = column()
         people.setPadding(0, dp(14), 0, 0)
@@ -1225,6 +1282,8 @@ class MainActivity : Activity() {
             page.addView(content, LinearLayout.LayoutParams(-1, -2).apply { topMargin = -dp(84) })
         }
 
+        if (show) page.addView(episodeSection(wide))
+
         val scroll = ScrollView(this)
         scroll.tag = "scroll"
         scroll.addView(page)
@@ -1235,6 +1294,198 @@ class MainActivity : Activity() {
             background = shape(0x99000000.toInt(), 24)
             setOnClickListener { closeDetail() }
         }, FrameLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(8), dp(8), 0, 0) })
+    }
+
+    // ---- Dizi sayfasındaki bölümler ----
+    private var showSeasons: Map<Int, List<Ch>> = sortedMapOf()
+    private var epInfo = mapOf<String, JSONObject>()        // sunucunun bölüm bilgisi
+    private var seasonPlots = mapOf<Int, String>()
+    private val seasonData = HashMap<Int, JSONObject>()     // TMDb sezon bilgisi
+    private val seasonAsked = HashSet<Int>()
+    private var season = 1
+    private var epLimit = 30
+    private var epFailed = false
+
+    private fun loadEpisodes(c: Ch) {
+        epFailed = false
+        val local = showEps[c.url].orEmpty()
+        thread {
+            val details = HashMap<String, JSONObject>()
+            val plots = HashMap<Int, String>()
+            val found = if (c.url.startsWith("series:"))
+                runCatching { fetchEpisodes(c, details, plots) }.getOrNull() else local
+            runOnUiThread {
+                if (detail !== c) return@runOnUiThread
+                epFailed = found == null
+                epInfo = details
+                seasonPlots = plots
+                showSeasons = uniqueEpisodes(found.orEmpty()).groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
+                // Yarım kalan bölümün sezonu açılır.
+                val half = resume.firstOrNull { w -> found.orEmpty().any { it.url == w.ch.url } }
+                season = half?.let { episodeOf(it.ch.name)?.season } ?: showSeasons.keys.firstOrNull() ?: 1
+                if (detailBox?.visibility == View.VISIBLE) drawDetail()
+            }
+        }
+    }
+
+    private fun loadSeason(n: Int) {
+        val c = detail ?: return
+        val id = detailInfo.optString("tmdb_id")
+        val apiKey = prefs.getString("tmdb", "")!!
+        if (id == "" || id == "0" || apiKey == "" || !seasonAsked.add(n)) return
+        thread {
+            val found = runCatching { tmdbGet(apiKey, "tv/$id/season/$n?language=tr-TR") }.getOrNull() ?: return@thread
+            runOnUiThread {
+                if (detail !== c) return@runOnUiThread
+                seasonData[n] = found
+                if (detailBox?.visibility == View.VISIBLE) drawDetail()
+            }
+        }
+    }
+
+    private fun code(c: Ch) = episodeOf(c.name)?.let { "S%02dE%02d".format(it.season, it.number) } ?: ""
+
+    private fun playEpisode(c: Ch) {
+        val list = showSeasons.values.firstOrNull { c in it } ?: return
+        series = detail
+        allEps = showSeasons.values.flatten()
+        eps = list
+        askResume(c) { play(c, list) }
+    }
+
+    private fun episodeSection(wide: Boolean): View {
+        val white = 0xFFE4E6EF.toInt()
+        val muted = 0xFF8D93A6.toInt()
+        val side = dp(if (wide) 24 else 16)
+        val out = column()
+        out.setPadding(side, 0, side, dp(32))
+        val list = showSeasons[season].orEmpty()
+        val grid = prefs.getBoolean("epGrid", false)
+
+        val head = LinearLayout(this)
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(label("Bölümler", 20f, white).apply { setTypeface(null, 1) })
+        head.addView(label(if (list.isEmpty()) "" else "${list.size} bölüm", 13f, muted),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        fun tool(s: String, on: Boolean, about: String, action: () -> Unit) = head.addView(
+            label(s, 20f, if (on) white else muted).apply {
+                gravity = Gravity.CENTER
+                contentDescription = about
+                if (on) background = shape(0xFF2A2E3A.toInt(), 8)
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(dp(44), dp(40)))
+        tool("🔀︎", false, "Karışık oynat") { list.randomOrNull()?.let { playEpisode(it) } }
+        tool("▦", grid, "Izgara") { prefs.edit().putBoolean("epGrid", true).apply(); drawDetail() }
+        tool("☰", !grid, "Liste") { prefs.edit().putBoolean("epGrid", false).apply(); drawDetail() }
+        out.addView(head)
+
+        if (list.isEmpty()) {
+            val c = detail
+            out.addView(label(if (epFailed) "Bölümler alınamadı. Tekrar denemek için dokun." else "Bölümler yükleniyor...",
+                14f, muted).apply {
+                setPadding(0, dp(16), 0, dp(16))
+                if (epFailed && c != null) setOnClickListener { loadEpisodes(c); drawDetail() }
+            })
+            return out
+        }
+
+        val seasons = LinearLayout(this)
+        var chosen: View? = null
+        for (n in showSeasons.keys) {
+            val tab = label("$n. Sezon", 14f, if (n == season) white else muted).apply {
+                setTypeface(null, if (n == season) 1 else 0)
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+                if (n == season) background = shape(0xFF2A2E3A.toInt(), 8)
+                setOnClickListener { season = n; epLimit = 30; drawDetail() }
+            }
+            if (n == season) chosen = tab
+            seasons.addView(tab)
+        }
+        val strip = HorizontalScrollView(this)
+        strip.isHorizontalScrollBarEnabled = false
+        strip.addView(seasons)
+        strip.post { chosen?.let { strip.scrollTo(it.left - dp(40), 0) } }
+        out.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        loadSeason(season)
+        val data = seasonData[season]
+        val plot = data?.let { value(it, "overview") }.orEmpty().ifEmpty { seasonPlots[season].orEmpty() }
+        if (plot != "") out.addView(label(plot, 14f, muted).apply { setPadding(0, dp(12), 0, dp(4)) })
+
+        val extra = data?.optJSONArray("episodes")
+        val tmdbEps = (0 until (extra?.length() ?: 0)).map { extra!!.getJSONObject(it) }
+            .associateBy { it.optInt("episode_number") }
+        val watched = set("seen")
+
+        fun card(c: Ch, number: Int): View {
+            val server = epInfo[c.url] ?: JSONObject()
+            val t = tmdbEps[number] ?: JSONObject()
+            val still = value(t, "still_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w300$it" }
+            val image = value(server, "movie_image").ifEmpty { still }.ifEmpty { c.logo ?: "" }.ifEmpty { null }
+            val minutes = (server.optInt("duration_secs") / 60).takeIf { it > 0 } ?: t.optInt("runtime")
+            val date = value(server, "releasedate").ifEmpty { value(server, "air_date") }.ifEmpty { value(t, "air_date") }
+            val day = runCatching {
+                val tr = java.util.Locale("tr", "TR")
+                java.text.SimpleDateFormat("d MMM yyyy", tr)
+                    .format(java.text.SimpleDateFormat("yyyy-MM-dd", tr).parse(date)!!)
+            }.getOrDefault("")
+            val length = if (minutes <= 0) "" else if (minutes < 60) "$minutes dk" else "${minutes / 60} sa ${minutes % 60} dk"
+
+            val box = LinearLayout(this)
+            box.orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            box.gravity = Gravity.CENTER_VERTICAL
+            box.setPadding(0, dp(10), 0, dp(10))
+            if (!grid) box.addView(label("$number", 16f, muted).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(dp(if (wide) 48 else 32), -2))
+            val frame = FrameLayout(this)
+            rounded(frame)
+            frame.addView(picture(image, 240), FrameLayout.LayoutParams(-1, -1))
+            val w = resume.firstOrNull { it.ch.url == c.url }
+            if (w != null && w.dur > 0) frame.addView(
+                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    progress = (w.pos * 100 / w.dur).toInt()
+                    progressTintList = ColorStateList.valueOf(accent)
+                }, FrameLayout.LayoutParams(-1, dp(8), Gravity.BOTTOM))
+            val wideThumb = if (wide) 200 else 124
+            val cell = (resources.configuration.screenWidthDp - if (wide) 60 else 44) / (if (wide) 4 else 2)
+            box.addView(frame, if (grid) LinearLayout.LayoutParams(-1, dp(cell * 9 / 16))
+                else LinearLayout.LayoutParams(dp(wideThumb), dp(wideThumb * 9 / 16)))
+            val texts = column()
+            texts.setPadding(if (grid) 0 else dp(14), if (grid) dp(6) else 0, 0, 0)
+            texts.addView(label((if (c.url in watched) "✓ " else "") + (if (grid) "$number. " else "") + c.name,
+                if (grid) 13f else 15f, white).apply {
+                setTypeface(null, 1); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+            })
+            val sub = listOf(length, day).filter { it != "" }.joinToString(" · ")
+            if (sub != "") texts.addView(label(sub, 12f, muted))
+            box.addView(texts, if (grid) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
+            box.setOnClickListener { playEpisode(c) }
+            box.setOnLongClickListener { menu(c); true }
+            return box
+        }
+
+        val numbered = list.mapIndexed { i, c -> c to (episodeOf(c.name)?.number ?: i + 1) }.take(epLimit)
+        if (grid) {
+            val columns = if (wide) 4 else 2
+            for (chunk in numbered.chunked(columns)) {
+                val row = LinearLayout(this)
+                for (i in 0 until columns) {
+                    val v = chunk.getOrNull(i)?.let { card(it.first, it.second) } ?: View(this)
+                    row.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(12) })
+                }
+                out.addView(row)
+            }
+        } else for ((c, number) in numbered) {
+            out.addView(card(c, number))
+            out.addView(View(this).apply { setBackgroundColor(0x22FFFFFF) }, LinearLayout.LayoutParams(-1, dp(1)))
+        }
+        if (list.size > epLimit) out.addView(label("Daha fazla göster", 15f, white).apply {
+            gravity = Gravity.CENTER
+            background = shape(0xFF2A2E3A.toInt(), 10)
+            setOnClickListener { epLimit += 30; drawDetail() }
+        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12) })
+        return out
     }
 
     private var redrawing = false
@@ -1450,26 +1701,6 @@ class MainActivity : Activity() {
 
     private fun isShow(c: Ch) = c.url.startsWith("show:") || c.url.startsWith("series:")
 
-    // Tek sezon varsa bölümler doğrudan, birden çoksa sezon seçildikten sonra listelenir.
-    private fun openSeries(show: Ch, found: List<Ch>) {
-        val unique = uniqueEpisodes(found)
-        val seasons = unique.groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
-        fun open(list: List<Ch>) {
-            allEps = unique
-            if (eps == null) seriesSpot = spot()
-            series = show
-            eps = list
-            detailBox?.visibility = View.GONE
-            render()
-            grid.setSelection(0)
-            slide(1)
-        }
-        if (seasons.size <= 1) return open(unique)
-        val names = seasons.map { "Sezon ${it.key}  (${it.value.size})" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(show.name)
-            .setItems(names) { _, i -> open(seasons.values.elementAt(i)) }.show()
-    }
-
     private fun kind(c: Ch): Int {
         val g = c.group.uppercase()
         return when {
@@ -1574,7 +1805,6 @@ class MainActivity : Activity() {
             c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
             eps == null && (isShow(c) || kind(c) == 1) -> openDetail(c)
             group == RESUME && eps == null -> openResume(c)
-            c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
             else -> {
                 val from = rows.filterNotNull().filter { it.url != "" && !isShow(it) }
                 askResume(c) { play(c, from) }
@@ -1596,9 +1826,10 @@ class MainActivity : Activity() {
             view.visibility = View.GONE
             showInfo = null
             infoUrl = null
+            if (detail != null) eps = null      // dizi sayfasına dönülür
             if (full) setFull(false)
             requestedOrientation = -1
-        } else if (eps != null) { eps = null; target = seriesSpot }
+        } else if (eps != null) eps = null
         else if (search.text.isNotEmpty()) search.setText("")
         else { group = null; target = homeSpot }
         render()
@@ -1844,7 +2075,7 @@ class MainActivity : Activity() {
                 4 -> { unwatch(c.url); prefs.edit().remove("pos:${c.url}").apply(); render() }
                 else -> saveFile(c)
             }
-        }.show()
+        }.show().setOnDismissListener { if (detailBox?.visibility == View.VISIBLE) drawDetail() }
     }
 
     private fun saveFile(c: Ch) {
@@ -1923,23 +2154,27 @@ class MainActivity : Activity() {
         return out.toString()
     }
 
-    private fun fetchEpisodes(show: Ch): List<Ch> {
-        val eps = JSONObject(api("get_series_info&series_id=" + show.url.substringAfter(':'))).getJSONObject("episodes")
+    private fun fetchEpisodes(show: Ch, details: MutableMap<String, JSONObject>? = null,
+                              plots: MutableMap<Int, String>? = null): List<Ch> {
+        val data = JSONObject(api("get_series_info&series_id=" + show.url.substringAfter(':')))
+        data.optJSONArray("seasons")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let {
+                plots?.put(it.optInt("season_number"), value(it, "overview"))
+            }
+        }
+        val eps = data.getJSONObject("episodes")
         val found = mutableListOf<Ch>()
         for (season in eps.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }) {
             val a = eps.getJSONArray(season)
             for (i in 0 until a.length()) {
                 val e = a.getJSONObject(i)
                 val n = "${show.name} S${season}E${e.optString("episode_num")}"
-                found.add(Ch(n, link("series", e.optString("id"), e.optString("container_extension", "mp4")), show.group, logo = show.logo))
+                val url = link("series", e.optString("id"), e.optString("container_extension", "mp4"))
+                e.optJSONObject("info")?.let { details?.put(url, it) }
+                found.add(Ch(n, url, show.group, logo = show.logo))
             }
         }
         return found
-    }
-
-    private fun episodes(show: Ch) = background {
-        val found = fetchEpisodes(show)
-        runOnUiThread { openSeries(show, found) }
     }
 
     // ---- İzlemeye devam et ----
