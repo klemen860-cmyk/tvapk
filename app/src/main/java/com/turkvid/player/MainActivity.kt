@@ -824,9 +824,14 @@ class MainActivity : Activity() {
         infoUrl = c.url
         val target = series?.takeIf { eps != null } ?: c
         fill(target, JSONObject())
-        val id = key(target)
         val type = if (kind(c) == 3) null else if (target.url.startsWith("series:") ||
             target.url.startsWith("show:") || kind(c) == 2) "tv" else "movie"
+        fetchInfo(target, type) { j, note -> if (infoUrl == c.url) fill(target, j, note) }
+    }
+
+    // Önce sunucudan, eksik kalanlar TMDb'den; her aşamada show çağrılır.
+    private fun fetchInfo(target: Ch, type: String?, show: (JSONObject, String) -> Unit) {
+        val id = key(target)
         val name = if (type == "tv") episodeOf(target.name)?.show ?: target.name else target.name
         val apiKey = prefs.getString("tmdb", "")!!
         thread {
@@ -834,14 +839,17 @@ class MainActivity : Activity() {
                 val action = if (it.startsWith("m")) "get_vod_info&vod_id=" else "get_series_info&series_id="
                 JSONObject(api(action + it.drop(2))).getJSONObject("info")
             }.getOrNull() } ?: JSONObject()
+            // Sunucu arka plan resmini liste olarak verir.
+            j.optJSONArray("backdrop_path")?.let { j.put("backdrop_path", it.optString(0)) }
             fun publish(note: String) {
                 val copy = JSONObject(j.toString())
-                runOnUiThread { if (infoUrl == c.url) fill(target, copy, note) }
+                runOnUiThread { show(copy, note) }
             }
             publish("")
             if (apiKey == "" || type == null) return@thread
             val fields = listOf(listOf("genre"), listOf("rating"), listOf("plot", "description"), listOf("director"),
-                listOf("cast", "actors"), listOf("releasedate", "releaseDate", "release_date"))
+                listOf("cast", "actors"), listOf("releasedate", "releaseDate", "release_date"),
+                listOf("backdrop_path"), listOf("country"), listOf("age", "mpaa_rating"))
             val missing = fields.filter { keys -> keys.all { value(j, it) == "" || (it == "rating" && value(j, it).toDoubleOrNull() == 0.0) } }
             if (missing.isEmpty() && target.logo != null) return@thread
             publish("TMDb'den bilgi alınıyor...")
@@ -883,7 +891,8 @@ class MainActivity : Activity() {
             if (results.length() > 0) { id = results.getJSONObject(0).getInt("id"); break }
         }
         if (id == 0) return null
-        val d = tmdbGet(apiKey, "$type/$id?language=tr-TR&append_to_response=credits")
+        val d = tmdbGet(apiKey, "$type/$id?language=tr-TR&append_to_response=credits," +
+            if (type == "tv") "content_ratings" else "release_dates")
         fun names(a: JSONArray?, max: Int, job: String? = null) = (0 until (a?.length() ?: 0))
             .map { a!!.getJSONObject(it) }.filter { job == null || it.optString("job") == job }
             .take(max).joinToString(", ") { it.optString("name") }
@@ -891,7 +900,20 @@ class MainActivity : Activity() {
         if (plot == "") plot = value(tmdbGet(apiKey, "$type/$id?language=en-US"), "overview")
         val credits = d.optJSONObject("credits")
         val score = d.optDouble("vote_average", 0.0)
+        // Yaş sınırı: önce Türkiye, yoksa ABD.
+        val ratings = d.optJSONObject(if (type == "tv") "content_ratings" else "release_dates")?.optJSONArray("results")
+        val countries = (0 until (ratings?.length() ?: 0)).map { ratings!!.getJSONObject(it) }
+        val age = listOf("TR", "US").firstNotNullOfOrNull { code ->
+            val r = countries.firstOrNull { it.optString("iso_3166_1") == code } ?: return@firstNotNullOfOrNull null
+            val dates = r.optJSONArray("release_dates")
+            val found = if (type == "tv") listOf(value(r, "rating"))
+                else (0 until (dates?.length() ?: 0)).map { value(dates!!.getJSONObject(it), "certification") }
+            found.firstOrNull { it != "" }
+        } ?: ""
         val out = JSONObject()
+            .put("age", age)
+            .put("country", names(d.optJSONArray("production_countries"), 2))
+            .put("backdrop_path", value(d, "backdrop_path").let { if (it == "") "" else "https://image.tmdb.org/t/p/w1280$it" })
             .put("genre", names(d.optJSONArray("genres"), 5))
             .put("rating", if (score > 0) (Math.round(score * 10) / 10.0).toString() else "")
             .put("plot", plot)
@@ -976,6 +998,243 @@ class MainActivity : Activity() {
         sheet = null
         sheetBody = null
         shownInfo?.let { fill(it.first, it.second, it.third) }
+    }
+
+    // ---- Film / dizi detay sayfası ----
+    private var detail: Ch? = null
+    private var detailBox: FrameLayout? = null
+    private var detailFrom = listOf<Ch>()
+    private var detailInfo = JSONObject()
+    private var detailNote = ""
+
+    private fun openDetail(c: Ch) {
+        closeDetail()
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(search.windowToken, 0)
+        detail = c
+        detailFrom = rows.filterNotNull().filter { it.url != "" && !isShow(it) }
+        detailInfo = JSONObject()
+        detailNote = ""
+        val box = FrameLayout(this)
+        box.setBackgroundColor(0xFF1B1E26.toInt())
+        box.isClickable = true                 // alttaki listeye dokunulmasın
+        addContentView(box, ViewGroup.LayoutParams(-1, -1))
+        detailBox = box
+        drawDetail()
+        fetchInfo(c, if (isShow(c)) "tv" else "movie") { j, note ->
+            if (detail === c) {
+                detailInfo = j
+                detailNote = note
+                if (detailBox?.visibility == View.VISIBLE) drawDetail()
+            }
+        }
+    }
+
+    private fun closeDetail() {
+        detailBox?.let { (it.parent as ViewGroup).removeView(it) }
+        detailBox = null
+        detail = null
+    }
+
+    private fun shape(color: Int, radius: Int, line: Int = 0) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        if (line != 0) setStroke(dp(1), line)
+    }
+
+    private fun picture(url: String?, width: Int) = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        poster(this, url, width)
+        // Aynı resim o sırada listede iniyorsa biraz sonra tekrar bakılır.
+        if (drawable == null) postDelayed({ if (drawable == null) poster(this, url, width) }, 2000)
+    }
+
+    private fun fade(direction: android.graphics.drawable.GradientDrawable.Orientation, vararg colors: Long) =
+        View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(direction, colors.map { it.toInt() }.toIntArray())
+        }
+
+    // Sayfa her zaman koyu; yatayda / tablette afiş solda, dikeyde arka plan resmi üstte.
+    private fun drawDetail() {
+        val c = detail ?: return
+        val box = detailBox ?: return
+        val j = detailInfo
+        val show = isShow(c)
+        val wide = resources.configuration.screenWidthDp >= 600
+        val white = 0xFFE4E6EF.toInt()
+        val soft = 0xFFC9CCD8.toInt()
+        val muted = 0xFF8D93A6.toInt()
+        val scrolled = (box.findViewWithTag<View>("scroll") as? ScrollView)?.scrollY ?: 0
+        box.removeAllViews()
+
+        fun first(vararg keys: String) = keys.map { value(j, it) }.firstOrNull { it != "" } ?: ""
+        val art = c.logo ?: first("poster", "movie_image", "cover").ifEmpty { null }
+        val back = first("backdrop_path").ifEmpty { null }
+
+        val page = column()
+        val text = column()
+
+        text.addView(label(if (show) "DİZİ" else "FİLM", 12f, muted).apply {
+            setTypeface(null, 1); letterSpacing = 0.12f
+        })
+        text.addView(label(c.name, if (wide) 34f else 24f, white).apply {
+            setTypeface(null, 1); setPadding(0, dp(4), 0, dp(10))
+        })
+
+        val chips = LinearLayout(this)
+        fun chip(s: String, color: Int = white) {
+            if (s == "") return
+            chips.addView(label(s, 13f, color).apply {
+                setTypeface(null, 1)
+                background = shape(0xCC2A2E3A.toInt(), 20)
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        }
+        chip(Regex("(19|20)\\d\\d").find(first("releasedate", "releaseDate", "release_date"))?.value
+            ?: Regex("\\(((19|20)\\d\\d)\\)").find(c.name)?.groupValues?.get(1) ?: "")
+        chip("Yaş: " + first("age", "mpaa_rating").ifEmpty { "veri yok" })
+        chip(first("genre").ifEmpty { c.group }.split(",", "/")[0].trim())
+        chip(first("country").split(",")[0].trim())
+        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
+        if (score > 0) chip("★ " + (Math.round(score * 10) / 10.0).toString().removeSuffix(".0"), 0xFFF5C542.toInt())
+        text.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        })
+
+        val plot = first("plot", "description")
+        val story = label(plot, 15f, soft).apply { setLineSpacing(0f, 1.25f); setPadding(0, dp(14), 0, 0) }
+
+        val buttons = LinearLayout(this)
+        buttons.gravity = Gravity.CENTER_VERTICAL
+        val main = LinearLayout(this)
+        main.gravity = Gravity.CENTER
+        main.background = shape(0xFFF2F3F7.toInt(), 10)
+        main.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_play); setColorFilter(0xFF14161C.toInt())
+        }, LinearLayout.LayoutParams(dp(24), dp(24)))
+        main.addView(label(if (show) "Bölümler" else "Oynat", 16f, 0xFF14161C.toInt()).apply {
+            setTypeface(null, 1); setPadding(dp(8), 0, 0, 0)
+        })
+        main.setOnClickListener {
+            when {
+                c.url.startsWith("series:") -> episodes(c)
+                show -> openSeries(c, showEps[c.url].orEmpty())
+                group == RESUME -> openResume(c)
+                else -> askResume(c) { play(c, if (c in detailFrom) detailFrom else listOf(c)) }
+            }
+        }
+        buttons.addView(main, LinearLayout.LayoutParams(if (wide) dp(132) else 0, dp(54), if (wide) 0f else 1f))
+        fun square(icon: Int, about: String, action: (View) -> Unit) = control(icon).apply {
+            background = shape(0x22FFFFFF, 10, 0x33FFFFFF)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            contentDescription = about
+            setOnClickListener { action(it) }
+            buttons.addView(this, LinearLayout.LayoutParams(dp(54), dp(54)).apply { leftMargin = dp(10) })
+        }
+        val fav = set(favName)
+        square(if (c.url in fav) R.drawable.ic_heart_on else R.drawable.ic_heart, "Favori") {
+            prefs.edit().putStringSet(favName, if (c.url in fav) fav - c.url else fav + c.url).apply()
+            render()
+            drawDetail()
+        }
+        if (!show) {
+            val watched = c.url in set("seen")
+            square(R.drawable.ic_check, "İzlendi") { seen(c.url, !watched); drawDetail() }
+                .apply { if (watched) setColorFilter(0xFF4CD07D.toInt()) }
+            square(R.drawable.ic_download, "İndir") { saveFile(c) }
+            square(R.drawable.ic_dots, "Diğer") {
+                val p = PopupMenu(this, it)
+                p.menu.add(0, 1, 0, "Linki kopyala")
+                p.menu.add(0, 2, 0, "Baştan oynat")
+                p.setOnMenuItemClickListener { item ->
+                    if (item.itemId == 1) (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("link", c.url))
+                    else {
+                        prefs.edit().remove("pos:" + c.url).apply()
+                        askFor = null
+                        play(c, if (c in detailFrom) detailFrom else listOf(c))
+                    }
+                    true
+                }
+                p.show()
+            }.rotation = 90f
+        }
+
+        val people = column()
+        people.setPadding(0, dp(14), 0, 0)
+        fun credit(head: String, names: String) {
+            if (names == "") return
+            val all = names.split(",").map { it.trim() }.filter { it != "" }
+            val line = android.text.SpannableStringBuilder()
+            fun put(s: String, color: Int) {
+                val from = line.length
+                line.append(s)
+                line.setSpan(android.text.style.ForegroundColorSpan(color), from, line.length, 0)
+            }
+            put("$head   ", muted)
+            put(all.take(3).joinToString(", "), white)
+            if (all.size > 3) put("  ve diğerleri", muted)
+            people.addView(label("", 14f, white).apply { this.text = line; setPadding(0, dp(3), 0, dp(3)) })
+        }
+        credit("Oyuncular", first("cast", "actors"))
+        credit("Yönetmen", first("director"))
+        if (detailNote != "") people.addView(label(detailNote, 11f, muted).apply { setPadding(0, dp(16), 0, 0) })
+
+        fun below(into: LinearLayout) {
+            if (plot != "") into.addView(story)
+            into.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            into.addView(people)
+        }
+
+        val cover = picture(art, 240).apply {
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) =
+                    o.setRoundRect(0, 0, v.width, v.height, dp(10).toFloat())
+            }
+        }
+
+        if (wide) {
+            if (back != null) {
+                box.addView(picture(back, 800), FrameLayout.LayoutParams(-1, -1))
+                box.addView(fade(android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                    0xFF1B1E26, 0xE01B1E26, 0x801B1E26), FrameLayout.LayoutParams(-1, -1))
+            }
+            below(text)
+            val row = LinearLayout(this)
+            row.setPadding(dp(24), dp(56), dp(24), dp(24))
+            row.addView(cover, LinearLayout.LayoutParams(dp(180), dp(270)))
+            row.addView(text, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(32) })
+            page.addView(row)
+        } else {
+            val top = FrameLayout(this)
+            val height = resources.displayMetrics.widthPixels * 2 / 3
+            if (back != null) top.addView(picture(back, 420), FrameLayout.LayoutParams(-1, -1))
+            top.addView(fade(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                0x661B1E26, 0x001B1E26, 0xFF1B1E26), FrameLayout.LayoutParams(-1, -1))
+            page.addView(top, LinearLayout.LayoutParams(-1, height))
+            val row = LinearLayout(this)
+            row.gravity = Gravity.BOTTOM
+            row.addView(cover, LinearLayout.LayoutParams(dp(112), dp(168)))
+            row.addView(text, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(16) })
+            val content = column()
+            content.setPadding(dp(16), 0, dp(16), dp(24))
+            content.addView(row)
+            below(content)
+            page.addView(content, LinearLayout.LayoutParams(-1, -2).apply { topMargin = -dp(84) })
+        }
+
+        val scroll = ScrollView(this)
+        scroll.tag = "scroll"
+        scroll.addView(page)
+        box.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        scroll.post { scroll.scrollTo(0, scrolled) }
+        box.addView(label("←", 24f, white).apply {
+            gravity = Gravity.CENTER
+            background = shape(0x99000000.toInt(), 24)
+            setOnClickListener { closeDetail() }
+        }, FrameLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(8), dp(8), 0, 0) })
     }
 
     private var redrawing = false
@@ -1200,6 +1459,7 @@ class MainActivity : Activity() {
             if (eps == null) seriesSpot = spot()
             series = show
             eps = list
+            detailBox?.visibility = View.GONE
             render()
             grid.setSelection(0)
             slide(1)
@@ -1312,7 +1572,7 @@ class MainActivity : Activity() {
         when {
             c == null -> return
             c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
-            c.url.startsWith("series:") -> episodes(c)
+            eps == null && (isShow(c) || kind(c) == 1) -> openDetail(c)
             group == RESUME && eps == null -> openResume(c)
             c.url.startsWith("show:") -> openSeries(c, showEps[c.url].orEmpty())
             else -> {
@@ -1344,6 +1604,10 @@ class MainActivity : Activity() {
         render()
         slide(-1)
         target?.let { restore(it, playing) }
+        if (detail != null && eps == null && view.visibility != View.VISIBLE) {
+            detailBox?.visibility = View.VISIBLE
+            drawDetail()
+        }
     }
 
     private fun showPlaying(url: String?) {
@@ -1387,14 +1651,14 @@ class MainActivity : Activity() {
     }
 
     // Afiş: bir kez indirilir, küçültülüp telefona kaydedilir; sonra oradan okunur.
-    private fun poster(v: ImageView, url: String?) {
+    private fun poster(v: ImageView, url: String?, width: Int = 180) {
         v.setBackgroundColor(0x33888888)
         v.tag = url
         if (url == null || !url.startsWith("http")) return
         images.get(url)?.let { v.setImageBitmap(it); return }
         if (System.currentTimeMillis() - (failed[url] ?: 0L) < 60_000) return
         if (!loading.add(url)) return
-        val w = dp(180)
+        val w = dp(width)
         pool.execute {
             val loaded = runCatching { stored(url) ?: download(url, w) }.getOrNull()
             runOnUiThread {
@@ -1541,6 +1805,7 @@ class MainActivity : Activity() {
         player.setMediaItems(items, queue.indexOf(c), prefs.getLong("pos:" + c.url, 0))
         if (askFor == c.url) player.pause() else player.play()     // soru cevaplanana kadar bekler
         player.prepare()
+        detailBox?.visibility = View.GONE
         view.visibility = View.VISIBLE
         showControls()
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) setFull(true)
@@ -1577,18 +1842,22 @@ class MainActivity : Activity() {
                     .setPrimaryClip(ClipData.newPlainText("link", c.url))
                 3 -> seen(c.url, !watched)
                 4 -> { unwatch(c.url); prefs.edit().remove("pos:${c.url}").apply(); render() }
-                else -> runCatching {
-                    val ext = c.url.substringAfterLast('.').take(4)
-                    val name = c.name.replace(Regex("[^\\p{L}\\p{N} ]"), "_") + "." + ext
-                    require(c.url.startsWith("http") && ext != "m3u8")
-                    (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(
-                        DownloadManager.Request(Uri.parse(c.url)).addRequestHeader("User-Agent", UA)
-                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_MOVIES, name))
-                    toast("İndirme başladı")
-                }.onFailure { toast("Bu yayın indirilemez") }
+                else -> saveFile(c)
             }
         }.show()
+    }
+
+    private fun saveFile(c: Ch) {
+        runCatching {
+            val ext = c.url.substringAfterLast('.').take(4)
+            val name = c.name.replace(Regex("[^\\p{L}\\p{N} ]"), "_") + "." + ext
+            require(c.url.startsWith("http") && ext != "m3u8")
+            (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(
+                DownloadManager.Request(Uri.parse(c.url)).addRequestHeader("User-Agent", UA)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_MOVIES, name))
+            toast("İndirme başladı")
+        }.onFailure { toast("Bu yayın indirilemez") }
     }
 
     private fun askTmdb() = ask("TMDb API anahtarı (boş bırakılırsa kapalı)", listOf("API anahtarı"), listOf("tmdb"), "KAYDET") { v ->
@@ -2170,11 +2439,13 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
         if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        else if (detailBox?.visibility == View.VISIBLE) drawDetail()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            detailBox?.visibility == View.VISIBLE -> closeDetail()
             sheet != null -> closeSheet()
             picker.visibility == View.VISIBLE -> closePicker()
             full -> fullscreen(false)
