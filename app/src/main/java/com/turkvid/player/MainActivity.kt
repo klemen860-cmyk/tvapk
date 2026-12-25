@@ -150,6 +150,7 @@ class MainActivity : Activity() {
         setTheme(if (prefs.getBoolean("light", false)) android.R.style.Theme_Material_Light_NoActionBar
             else android.R.style.Theme_Material_NoActionBar)
         super.onCreate(state)
+        window.navigationBarColor = 0x99000000.toInt()     // alttaki çubuk: saydam siyah, beyaz ikonlar
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         val http = ResolvingDataSource.Factory(web) { follow(it) }
         player = ExoPlayer.Builder(this)
@@ -298,20 +299,6 @@ class MainActivity : Activity() {
         panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         overscan(false)
-        // En alttaki satırlar çubuğun altında kalmasın: listelere çubuk kadar boşluk.
-        @Suppress("DEPRECATION")
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            if (!tv) {
-                val bottom = if (full) 0 else insets.stableInsetBottom
-                v.setPadding(if (full) 0 else insets.stableInsetLeft, 0, if (full) 0 else insets.stableInsetRight, 0)
-                listOf<ViewGroup>(grid, details, picker).forEach {
-                    it.clipToPadding = false
-                    it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, bottom)
-                }
-            }
-            insets
-        }
-        bars()
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
         pool.execute { runCatching { trimPosters() } }
@@ -2996,27 +2983,13 @@ class MainActivity : Activity() {
             layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
         }
-        bars()
+        window.decorView.systemUiVisibility = if (on) 0x1706 else 0
         view.layoutParams.height = if (on) -1 else
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
         layoutControls()
         if (!on) closeSheet()
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
-    }
-
-    // Gezinme çubuğu liste ekranında hep görünür (yarı saydam, içerik arkasından geçer);
-    // yalnızca tam ekran videoda gizlenir.
-    @Suppress("DEPRECATION")
-    private fun bars() {
-        window.navigationBarColor = 0x99000000.toInt()
-        window.decorView.systemUiVisibility = if (full) 0x1706 else 0x300
-        window.decorView.requestApplyInsets()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) bars()
     }
 
     // Bazı televizyonlar kenarları keser.
