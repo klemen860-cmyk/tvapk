@@ -1621,7 +1621,6 @@ class MainActivity : Activity() {
                 setOnClickListener { action() }
                 remote()
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
-        tool("🔀︎", false, "Karışık oynat") { list.randomOrNull()?.let { playEpisode(it) } }
         tool("▦", grid, "Izgara") { prefs.edit().putBoolean("epGrid", true).apply(); drawEpisodes() }
         tool("☰", !grid, "Liste") { prefs.edit().putBoolean("epGrid", false).apply(); drawEpisodes() }
         out.addView(head)
