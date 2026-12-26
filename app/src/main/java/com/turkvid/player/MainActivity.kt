@@ -277,6 +277,11 @@ class MainActivity : Activity() {
         panel.addView(selector, LinearLayout.LayoutParams(-1, -2))
         val stage = FrameLayout(this)
         val body = column()
+        backdrop = ImageView(this)
+        backdrop.setImageResource(R.drawable.backdrop)
+        backdrop.scaleType = ImageView.ScaleType.CENTER_CROP
+        backdrop.alpha = 0.18f          // soluk: büyüt = daha belirgin
+        stage.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         stage.addView(body, FrameLayout.LayoutParams(-1, -1))
         picker = ScrollView(this)
         picker.visibility = View.GONE
@@ -1991,7 +1996,7 @@ class MainActivity : Activity() {
     private fun cell(c: Ch): View {
         val on = c.url != "" && c.url == player.currentMediaItem?.mediaId
         val box = LinearLayout(this)
-        box.background = pressable(card)
+        box.background = pressable(if (atHome) card and 0x00FFFFFF or 0xB0000000.toInt() else card)     // resim kutulardan da seçilsin
         box.gravity = Gravity.CENTER_VERTICAL
         box.setPadding(dp(12), dp(8), dp(12), dp(8))
         var height = 76
@@ -2138,7 +2143,10 @@ class MainActivity : Activity() {
 
     private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
 
+    private lateinit var backdrop: ImageView
+
     private fun render() {
+        backdrop.visibility = if (atHome) View.VISIBLE else View.GONE
         val q = search.text.toString().trim().lowercase()
         val items = itemsOf(tab)
         val fav = set(favName)
