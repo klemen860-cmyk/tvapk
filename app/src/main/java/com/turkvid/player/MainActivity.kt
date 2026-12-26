@@ -168,6 +168,7 @@ class MainActivity : Activity() {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 failure.visibility = View.GONE
                 useHeaders(item?.mediaId)
+                resetBars()
                 showPlaying(item?.mediaId)
                 val pos = prefs.getLong("pos:" + item?.mediaId, 0)
                 if (pos > 0) player.seekTo(pos)
@@ -218,6 +219,10 @@ class MainActivity : Activity() {
         view.useController = false            // kontroller aşağıda: buildControls()
         view.keepScreenOn = true
         buildControls()
+        view.post(barScan)
+        view.addOnLayoutChangeListener { _, l, t, right, b, ol, ot, oright, ob ->
+            if (right - l != oright - ol || b - t != ob - ot) view.post { applyScale() }
+        }
         turns.enable()
 
         val root = column()
@@ -1845,13 +1850,61 @@ class MainActivity : Activity() {
     }
 
     private fun chooseScale() {
-        val names = arrayOf("Sığdır", "Doldur", "Zoom", "Orijinal", "4:3", "16:9", "21:9")
+        val names = arrayOf("Sığdır", "Doldur", "Zoom", "Orijinal", "4:3", "16:9", "21:9", "Otomatik (siyah bant)")
         AlertDialog.Builder(this).setTitle("Video ölçeklendirme")
             .setSingleChoiceItems(names, prefs.getInt("scale", 0)) { d, i ->
                 prefs.edit().putInt("scale", i).apply()
                 applyScale()
                 d.dismiss()
             }.show()
+    }
+
+    private var bars = 0f           // karenin üstündeki (ve altındaki) siyah bant oranı
+    private var barGuess = -1
+    private var barHits = 0
+
+    private fun resetBars() {
+        bars = 0f
+        barGuess = -1
+        barHits = 0
+        applyScale()
+    }
+
+    private val barScan = object : Runnable {
+        override fun run() {
+            view.postDelayed(this, 1000)
+            val surface = view.videoSurfaceView as? android.view.SurfaceView ?: return
+            if (prefs.getInt("scale", 0) != 7 || view.visibility != View.VISIBLE || !player.isPlaying ||
+                !surface.holder.surface.isValid) return
+            val shot = Bitmap.createBitmap(160, 270, Bitmap.Config.ARGB_8888)
+            val url = player.currentMediaItem?.mediaId
+            runCatching {
+                android.view.PixelCopy.request(surface, shot, { result ->
+                    if (result == android.view.PixelCopy.SUCCESS && url == player.currentMediaItem?.mediaId) measure(shot)
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            }
+        }
+    }
+
+    private fun measure(shot: Bitmap) {
+        val line = IntArray(shot.width)
+        fun black(y: Int): Boolean {
+            shot.getPixels(line, 0, shot.width, 0, y, shot.width, 1)
+            return line.count { maxOf(it shr 16 and 255, it shr 8 and 255, it and 255) > 24 } <= 1
+        }
+        val limit = shot.height * 3 / 10
+        var top = 0
+        while (top < limit && black(top)) top++
+        var bottom = 0
+        while (bottom < limit && black(shot.height - 1 - bottom)) bottom++
+        if (top == limit || bottom == limit) return          // karanlık sahne: ölçüm sayılmaz
+        val found = minOf(top, bottom)
+        if (Math.abs(found - barGuess) <= 1) barHits++ else { barGuess = found; barHits = 1 }
+        // Büyütmek için 3, geri küçültmek için 2 aynı ölçüm gerekir.
+        val value = if (found < 4) 0f else (found - 1f) / shot.height
+        if (value != bars && barHits >= if (value > bars) 3 else 2) {
+            if (Math.abs(value - bars) * shot.height > 1.5f) { bars = value; applyScale() }
+        }
     }
 
     private fun applyScale() {
@@ -1865,6 +1918,13 @@ class MainActivity : Activity() {
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         frame.setAspectRatio(when (mode) { 4 -> 4f / 3; 5 -> 16f / 9; 6 -> 21f / 9; else -> real })
+        // Otomatik: yalnız videoya gömülü üst / alt bant ekran dışına taşar; resim kırpılmaz, oran bozulmaz.
+        if (mode == 7 && bars > 0f && view.width > 0 && view.height > 0) {
+            val high = minOf(view.height / (1 - 2 * bars), view.width / real)
+            frame.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+            frame.layoutParams = FrameLayout.LayoutParams(Math.round(high * real), Math.round(high), Gravity.CENTER)
+            return
+        }
         val small = mode == 3 && v.width in 1..view.width && v.height in 1..view.height
         frame.layoutParams = FrameLayout.LayoutParams(if (small) v.width else -1, if (small) v.height else -1, Gravity.CENTER)
     }
@@ -3140,6 +3200,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         controls.removeCallbacks(tick)
+        view.removeCallbacks(barScan)
         player.release()
         pool.shutdownNow()
         thumbPool.shutdownNow()
