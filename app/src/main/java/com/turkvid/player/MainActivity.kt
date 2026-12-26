@@ -709,6 +709,27 @@ class MainActivity : Activity() {
         }
     }
 
+    // Film / dizi afişi kutuya üstten hizalanır; sığmayan kısım yalnızca alttan kesilir.
+    private class TopImage(context: android.content.Context) : ImageView(context) {
+        override fun setImageDrawable(drawable: android.graphics.drawable.Drawable?) {
+            super.setImageDrawable(drawable)
+            align()
+        }
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            align()
+        }
+        private fun align() {
+            val d = drawable ?: return
+            if (width == 0 || height == 0 || d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) return
+            val scale = maxOf(width.toFloat() / d.intrinsicWidth, height.toFloat() / d.intrinsicHeight)
+            imageMatrix = android.graphics.Matrix().apply {
+                setScale(scale, scale)
+                postTranslate((width - d.intrinsicWidth * scale) / 2, 0f)
+            }
+        }
+    }
+
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private val light get() = prefs.getBoolean("light", false)
     private val bg get() = (if (light) 0xFFF2F2F5 else 0xFF1E1E26).toInt()
@@ -1872,8 +1893,8 @@ class MainActivity : Activity() {
             height = 290
             box.orientation = LinearLayout.VERTICAL
             box.setPadding(dp(6), dp(6), dp(6), dp(6))
-            val pic = ImageView(this)
-            pic.scaleType = if (tab == 3) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            val pic = if (tab == 3) ImageView(this) else TopImage(this)
+            pic.scaleType = if (tab == 3) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.MATRIX
             poster(pic, covers[c.group])
             box.addView(pic, LinearLayout.LayoutParams(-1, 0, 1f))
             val name = label(c.name, 14f, if (c.group == FAVS) accent else fg)
@@ -1903,8 +1924,9 @@ class MainActivity : Activity() {
             box.orientation = LinearLayout.VERTICAL
             box.setPadding(dp(6), dp(6), dp(6), dp(6))
             val frame = FrameLayout(this)
-            val pic = ImageView(this)
-            pic.scaleType = if (m == 3 || tab != 3) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+            val pic = if (tab == 3) ImageView(this) else TopImage(this)
+            pic.scaleType = if (tab != 3) ImageView.ScaleType.MATRIX
+                else if (m == 3) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
             poster(pic, c.logo)
             frame.addView(pic, FrameLayout.LayoutParams(-1, -1))
             val score = meta[key(c)]?.first ?: 0.0
@@ -2005,7 +2027,7 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
-    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); slide(dir) }
+    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); grid.setSelection(0); slide(dir) }
 
     private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
 
