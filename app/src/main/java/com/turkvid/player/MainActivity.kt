@@ -2192,7 +2192,7 @@ class MainActivity : Activity() {
         grid.numColumns = maxOf(listOf(1, 3, 2, 2)[mode()],
             resources.configuration.screenWidthDp / listOf(420, 130, 220, 180)[mode()])
         val current = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }
-        title.text = if (page) current?.name else if (home) "Emre IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
+        title.text = if (page) current?.name else if (home) "bEy IPTV Player" else if (seasons != null) series?.name else group ?: "Arama"
         brand.visibility = if (home && !page) View.VISIBLE else View.GONE
         title.textSize = if (home && !page) 18f else 22f
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
