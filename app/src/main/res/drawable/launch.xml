@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><color android:color="#1E1E26"/></item>
+    <item android:drawable="@drawable/ic_launcher" android:gravity="center" android:width="128dp" android:height="128dp"/>
+</layer-list>

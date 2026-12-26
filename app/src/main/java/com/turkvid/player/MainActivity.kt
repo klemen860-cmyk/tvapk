@@ -154,6 +154,8 @@ class MainActivity : Activity() {
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         val http = ResolvingDataSource.Factory(web) { follow(it) }
         player = ExoPlayer.Builder(this)
+            .setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15000, 50000, 700, 2000).build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))).build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguages("tr", "tur").build()
@@ -173,11 +175,12 @@ class MainActivity : Activity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // Yükleme uzun sürse de oynatma başlayınca kontroller kapanır.
                 controls.removeCallbacks(hide)
-                if (isPlaying) controls.postDelayed(hide, 4000)
+                if (isPlaying) controls.postDelayed(hide, if (tv) 3000L else 2000L)
                 updateControls()
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) failure.visibility = View.GONE
+                if (state == Player.STATE_READY) again.remove(player.currentMediaItem?.mediaId)
                 if (state == Player.STATE_ENDED) {
                     val url = player.currentMediaItem?.mediaId
                     seen(url, true)
@@ -203,7 +206,7 @@ class MainActivity : Activity() {
                             Uri.parse(it.dataSpec.httpRequestHeaders["Referer"] ?: "").host
                     } ?: ""))
                 }
-                retry()
+                retry(error.errorCode)
             }
         })
 
@@ -310,12 +313,31 @@ class MainActivity : Activity() {
             tab = old.tab
             old.byTab?.let { byTab = it; cached = all }
         } else {
-            runCatching { all = parse(File(filesDir, listFile()).readText()) }
-            runCatching { readMeta() }
-            refreshMeta()
-            val saved = File(filesDir, listFile())
-            if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
+            loadingList = true
+            val splash = ImageView(this)
+            splash.setImageResource(R.drawable.ic_launcher)
+            splash.setBackgroundColor(bg)
+            splash.setPadding(dp(96), dp(96), dp(96), dp(96))
+            splash.isClickable = true
+            addContentView(splash, ViewGroup.LayoutParams(-1, -1))
+            val id = active
+            thread {
+                val found = runCatching { parse(File(filesDir, listFile(id)).readText()) }.getOrDefault(listOf())
+                runCatching { readMeta() }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    loadingList = false
+                    if (all.isEmpty() && id == active) all = found
+                    (splash.parent as ViewGroup).removeView(splash)
+                    render()
+                    focusGrid(0)
+                    refreshMeta()
+                    val saved = File(filesDir, listFile())
+                    if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
+                }
+            }
         }
+        lastSide = resources.configuration.orientation
         render()
         pending?.let { (q, c) -> pending = null; play(c, q) }
     }
@@ -348,7 +370,7 @@ class MainActivity : Activity() {
     private fun showControls() {
         controls.visibility = View.VISIBLE
         controls.removeCallbacks(hide)
-        controls.postDelayed(hide, 4000)
+        controls.postDelayed(hide, if (tv) 3000L else 2000L)
         updateControls()
     }
 
@@ -404,7 +426,6 @@ class MainActivity : Activity() {
         }
         play(next, items)
         controls.visibility = View.GONE
-        showHint(if (step > 0) "${next.name}  »" else "«  ${next.name}")
     }
 
     // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses; çift dokunma 15 sn sarar.
@@ -476,7 +497,7 @@ class MainActivity : Activity() {
         controls = FrameLayout(this)
         controls.visibility = View.GONE
         bar = column()
-        bar.background = GradientDrawable().apply { setColor(0xF22E2F34.toInt()); cornerRadius = dp(6).toFloat() }
+        bar.background = GradientDrawable().apply { setColor(0); cornerRadius = dp(6).toFloat() }
         bar.setPadding(dp(8), dp(6), dp(8), dp(2))
         bar.isClickable = true
 
@@ -584,13 +605,13 @@ class MainActivity : Activity() {
 
     // Dikey ekrandaki küçük oynatıcıda bilgi satırı ve orta düğme gizlenir.
     private fun layoutControls() {
-        infoRow.visibility = if (full) View.VISIBLE else View.GONE
-        playBig.visibility = if (full) View.VISIBLE else View.GONE
+        infoRow.visibility = View.GONE
+        playBig.visibility = View.GONE
         val side = if (full) dp(20) else dp(6)
         (bar.layoutParams as FrameLayout.LayoutParams).setMargins(side, 0, side, if (full) dp(16) else dp(4))
         scaleButton.layoutParams = FrameLayout.LayoutParams(dp(48), dp(48),
             Gravity.END or if (full) Gravity.BOTTOM else Gravity.TOP).apply {
-            setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(158) else 0)
+            setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(112) else 0)
         }
         fullButton.setImageResource(if (full) R.drawable.ic_full_exit else R.drawable.ic_full)
         if (tv) fullButton.visibility = View.GONE
@@ -705,6 +726,7 @@ class MainActivity : Activity() {
             grid.post {
                 grid.getChildAt(pos - grid.firstVisiblePosition)
                     ?.let { grid.scrollListBy(it.top - grid.paddingTop - top) }
+                if (tv && i >= 0) focusGrid(i) else focusGrid()
             }
         }
     }
@@ -799,7 +821,7 @@ class MainActivity : Activity() {
         }
         // Kontroller kapalıyken: sağ/sol sarar, canlıda yukarı/aşağı kanal değiştirir.
         if (down) {
-            val live = player.isCurrentMediaItemLive
+            val live = player.isCurrentMediaItemLive || isLive()
             if (side && !live) jump(if (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -15 else 15)
             else if (upDown && live) zap(if (e.keyCode == KeyEvent.KEYCODE_DPAD_UP) 1 else -1)
             else {
@@ -1189,6 +1211,7 @@ class MainActivity : Activity() {
         detailBox?.let { (it.parent as ViewGroup).removeView(it) }
         detailBox = null
         detail = null
+        focusGrid()
     }
 
     private fun shape(color: Int, radius: Int, line: Int = 0) = android.graphics.drawable.GradientDrawable().apply {
@@ -1968,7 +1991,7 @@ class MainActivity : Activity() {
         return box
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     private fun set(key: String) = prefs.getStringSet(key, emptySet())!!
 
     private val episodeName = Regex("S\\d+ ?E\\d+", RegexOption.IGNORE_CASE)
@@ -2027,7 +2050,7 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
-    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); grid.setSelection(0); slide(dir) }
+    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); grid.setSelection(0); slide(dir); focusGrid(0) }
 
     private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
 
@@ -2115,7 +2138,7 @@ class MainActivity : Activity() {
             if (currentFocus == null && detailBox?.visibility != View.VISIBLE)
                 if (rows.isEmpty()) gear.requestFocus() else grid.requestFocus()
         }
-        count.text = if (rows.isNotEmpty()) "" else if (all.isEmpty()) "⚙ simgesinden bir liste ekle" else "Burada henüz bir şey yok"
+        count.text = if (rows.isNotEmpty()) "" else if (loadingList) "Yükleniyor…" else if (all.isEmpty()) "⚙ simgesinden bir liste ekle" else "Burada henüz bir şey yok"
         count.visibility = if (rows.isEmpty() && !page) View.VISIBLE else View.GONE
         list.notifyDataSetChanged()
     }
@@ -2124,7 +2147,7 @@ class MainActivity : Activity() {
         if (c != null) tapped = c
         when {
             c == null -> return
-            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1) }
+            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1); focusGrid(0) }
             eps == null && (isShow(c) || kind(c) == 1) -> openDetail(c)
             group == RESUME && eps == null -> openResume(c)
             else -> {
@@ -2135,6 +2158,20 @@ class MainActivity : Activity() {
     }
 
     // Geri: önce oynatıcı, sonra bölümler, arama ve kategori kapanır.
+    private var loadingList = false
+    private var lastSide = 0
+
+    // TV: odak arama simgesine kaçmasın, listede kalsın. pos < 0: son seçilen afiş.
+    private fun focusGrid(pos: Int = -1) {
+        if (!tv) return
+        grid.post {
+            if (rows.isEmpty() || view.visibility == View.VISIBLE || detailBox?.visibility == View.VISIBLE) return@post
+            val at = if (pos >= 0) pos else maxOf(0, rows.indexOfFirst { idOf(it) == idOf(tapped) })
+            grid.requestFocus()
+            grid.setSelection(at)
+        }
+    }
+
     private fun goBack() {
         var target: Spot? = null
         var playing: String? = null
@@ -2157,6 +2194,7 @@ class MainActivity : Activity() {
         render()
         slide(-1)
         target?.let { restore(it, playing) }
+        if (target == null) focusGrid()
         if (detail != null && eps == null && view.visibility != View.VISIBLE) {
             showDetail(true)
             drawDetail()
@@ -2335,8 +2373,24 @@ class MainActivity : Activity() {
     }
 
     // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
-    private fun retry() {
+    private val again = HashMap<String, Int>()
+    private fun isLive() = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }?.let { kind(it) == 3 } == true
+
+    private fun retry(code: Int) {
         val item = player.currentMediaItem ?: return
+        // Ağ / sunucu hatası geçici olabilir: film ve dizide 2, canlıda 1 kez daha denenir.
+        val count = again[item.mediaId] ?: 0
+        if (item.mediaId.startsWith("http") && (code in 2000..2999 ||
+                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if (isLive()) 1 else 2)) {
+            again[item.mediaId] = count + 1
+            view.postDelayed({
+                if (player.currentMediaItem?.mediaId == item.mediaId && player.playbackState == Player.STATE_IDLE) {
+                    if (isLive()) player.seekToDefaultPosition()
+                    player.prepare()
+                }
+            }, 1500)
+            return
+        }
         val done = tried.getOrPut(item.mediaId) { mutableSetOf() }
         val next = listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.VIDEO_MP2T)
             .firstOrNull { it !in done && it != item.localConfiguration?.mimeType }
@@ -2350,6 +2404,7 @@ class MainActivity : Activity() {
             player.prepare()
         } else {
             controls.visibility = View.GONE
+            if (isLive() && !failure.text.contains("▲")) failure.append("\n▲▼ veya kaydırarak kanal değiştirin")
             failure.visibility = View.VISIBLE          // pencere açılmaz, yazı video alanında görünür
         }
     }
@@ -2361,6 +2416,7 @@ class MainActivity : Activity() {
         val i = from.indexOf(c)
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
+        again.clear()
         failure.visibility = View.GONE
         useHeaders(c.url)
         val items = queue.map { media(it.url) }
@@ -3025,7 +3081,9 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
         seasonPopup?.dismiss()
-        if (view.visibility == View.VISIBLE) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        val turned = c.orientation != lastSide
+        lastSide = c.orientation
+        if (view.visibility == View.VISIBLE) setFull(if (turned) c.orientation == Configuration.ORIENTATION_LANDSCAPE else full)
         else {
             render()
             if (detailBox?.visibility == View.VISIBLE) drawDetail()
