@@ -180,7 +180,10 @@ class MainActivity : Activity() {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) failure.visibility = View.GONE
-                if (state == Player.STATE_READY) again.remove(player.currentMediaItem?.mediaId)
+                if (state == Player.STATE_READY) player.currentMediaItem?.let { item ->
+                    again.remove(item.mediaId)
+                    item.localConfiguration?.mimeType?.let { prefs.edit().putString(typeKey(item.mediaId), it).apply() }
+                }
                 if (state == Player.STATE_ENDED) {
                     val url = player.currentMediaItem?.mediaId
                     seen(url, true)
@@ -1359,7 +1362,7 @@ class MainActivity : Activity() {
             setTypeface(null, 1)
         })
         if (show) words.addView(label(next?.let { code(it) + " · " + it.name }
-            ?: "Bölümler yükleniyor...", 11f, 0xFF555A68.toInt()).apply {
+            ?: if (epFailed) "Bölümler alınamadı" else "Bölümler yükleniyor...", 11f, 0xFF555A68.toInt()).apply {
             setSingleLine(); ellipsize = TextUtils.TruncateAt.END
         })
         main.addView(words, LinearLayout.LayoutParams(-2, -2))
@@ -1528,7 +1531,22 @@ class MainActivity : Activity() {
     private fun loadEpisodes(c: Ch) {
         epFailed = false
         val local = showEps[c.url].orEmpty()
+        fun publish(found: List<Ch>?, info: Map<String, JSONObject>, about: Map<Int, String>) = runOnUiThread {
+            if (detail !== c) return@runOnUiThread
+            val first = showSeasons.isEmpty()
+            epFailed = found.isNullOrEmpty()
+            epInfo = info
+            seasonPlots = about
+            showSeasons = uniqueEpisodes(found.orEmpty()).groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
+            // Yarım kalan bölümün sezonu açılır.
+            if (first || season !in showSeasons.keys) {
+                val half = resume.firstOrNull { w -> found.orEmpty().any { it.url == w.ch.url } }
+                season = half?.let { episodeOf(it.ch.name)?.season } ?: showSeasons.keys.firstOrNull() ?: 1
+            }
+            if (detailBox?.visibility == View.VISIBLE) drawDetail()
+        }
         thread {
+            if (c.url.startsWith("show:") && local.isNotEmpty()) publish(local, mapOf(), mapOf())
             val details = HashMap<String, JSONObject>()
             val plots = HashMap<Int, String>()
             val found = if (c.url.startsWith("series:"))
@@ -1541,17 +1559,7 @@ class MainActivity : Activity() {
                     theirs[n.season to n.number]?.let { extra[it.url] }?.let { details[e.url] = it }
                 }
             } }
-            runOnUiThread {
-                if (detail !== c) return@runOnUiThread
-                epFailed = found == null
-                epInfo = details
-                seasonPlots = plots
-                showSeasons = uniqueEpisodes(found.orEmpty()).groupBy { episodeOf(it.name)?.season ?: 1 }.toSortedMap()
-                // Yarım kalan bölümün sezonu açılır.
-                val half = resume.firstOrNull { w -> found.orEmpty().any { it.url == w.ch.url } }
-                season = half?.let { episodeOf(it.ch.name)?.season } ?: showSeasons.keys.firstOrNull() ?: 1
-                if (detailBox?.visibility == View.VISIBLE) drawDetail()
-            }
+            publish(found, details, plots)
         }
     }
 
@@ -2338,23 +2346,28 @@ class MainActivity : Activity() {
 
     // Xtream linki başka bir siteye yönlenirse Referer o sitenin adresi olmalıdır
     // (yoksa sunucu 404 döner). Yönlendirme burada izlenir; ağ iş parçacığında çalışır.
+    private val resolved = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
     private fun follow(spec: androidx.media3.datasource.DataSpec): androidx.media3.datasource.DataSpec {
         val sent = headers
         val start = spec.uri.toString()
         if (!start.startsWith("http") || !("/series/" in start || "/movie/" in start))
             return spec.withAdditionalHeaders(sent)
-        var url = start
-        runCatching {
+        val known = resolved[start]?.takeIf { System.currentTimeMillis() - it.second < 60_000 }?.first
+        var url = known ?: start
+        if (known == null) runCatching {
             for (hop in 1..5) {
                 val c = URL(url).openConnection() as HttpURLConnection
                 c.instanceFollowRedirects = false
                 c.connectTimeout = 8000
                 c.readTimeout = 8000
                 sent.forEach { (k, v) -> c.setRequestProperty(k, v) }
+                c.setRequestProperty("Range", "bytes=0-0")     // yalnız adres lazım
                 val next = if (c.responseCode in 300..399) c.getHeaderField("Location") else null
                 c.disconnect()
                 url = URL(URL(url), next ?: break).toString()
             }
+            resolved[start] = url to System.currentTimeMillis()
         }
         if (url == start) return spec.withAdditionalHeaders(sent)
         val u = Uri.parse(url)
@@ -2370,11 +2383,13 @@ class MainActivity : Activity() {
     }
 
     // Uzantısı bilinen dosya olmayan internet linkleri önce HLS olarak açılır.
+    private fun typeKey(url: String) = Uri.parse(url).let { "type:${it.host}/${it.pathSegments.firstOrNull()}" }
+
     private fun media(url: String): MediaItem {
         val b = MediaItem.Builder().setUri(url).setMediaId(url)
         val ext = (Uri.parse(url).lastPathSegment ?: "").substringAfterLast('.', "").lowercase()
         val file = ext in listOf("mp4", "mkv", "avi", "ts", "mov", "webm", "flv", "mpg", "mp3", "m4v")
-        if (url.startsWith("http") && !file) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (url.startsWith("http") && !file) b.setMimeType(prefs.getString(typeKey(url), null) ?: MimeTypes.APPLICATION_M3U8)
         return b.build()
     }
 
@@ -2384,6 +2399,7 @@ class MainActivity : Activity() {
 
     private fun retry(code: Int) {
         val item = player.currentMediaItem ?: return
+        resolved.clear()
         // Ağ / sunucu hatası geçici olabilir: film ve dizide 2, canlıda 1 kez daha denenir.
         val count = again[item.mediaId] ?: 0
         if (item.mediaId.startsWith("http") && (code in 2000..2999 ||
@@ -2549,20 +2565,26 @@ class MainActivity : Activity() {
 
     private fun fetchEpisodes(show: Ch, details: MutableMap<String, JSONObject>? = null,
                               plots: MutableMap<Int, String>? = null): List<Ch> {
-        val data = JSONObject(api("get_series_info&series_id=" + show.url.substringAfter(':')))
+        val address = base("player_api.php") + "&action=get_series_info&series_id=" + show.url.substringAfter(':')
+        val data = JSONObject(runCatching { get(address, 10000, 20000) }.getOrElse { get(address, 10000, 30000) })
         data.optJSONArray("seasons")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.let {
                 plots?.put(it.optInt("season_number"), value(it, "overview"))
             }
         }
-        val eps = data.getJSONObject("episodes")
+        val seasons: List<Pair<String, JSONArray>> = when (val raw = data.opt("episodes")) {
+            is JSONObject -> raw.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }
+                .map { it to raw.getJSONArray(it) }.toList()
+            is JSONArray -> (0 until raw.length()).mapNotNull { i -> raw.optJSONArray(i)?.let { list ->
+                (list.optJSONObject(0)?.optString("season")?.ifEmpty { null } ?: "${i + 1}") to list } }
+            else -> listOf()
+        }
         val found = mutableListOf<Ch>()
-        for (season in eps.keys().asSequence().sortedBy { it.toIntOrNull() ?: 0 }) {
-            val a = eps.getJSONArray(season)
+        for ((season, a) in seasons) {
             for (i in 0 until a.length()) {
                 val e = a.getJSONObject(i)
                 val n = "${show.name} S${season}E${e.optString("episode_num")}"
-                val url = link("series", e.optString("id"), e.optString("container_extension", "mp4"))
+                val url = link("series", e.optString("id"), e.optString("container_extension").ifBlank { "mp4" })
                 e.optJSONObject("info")?.let { details?.put(url, it) }
                 found.add(Ch(n, url, show.group, logo = show.logo))
             }
@@ -2975,11 +2997,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun get(url: String): String {
+    private fun get(url: String, connect: Int = 30000, read: Int = 180000): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.setRequestProperty("User-Agent", UA)
-        c.connectTimeout = 30000
-        c.readTimeout = 180000
+        c.connectTimeout = connect
+        c.readTimeout = read
         return c.inputStream.bufferedReader().use { it.readText() }
     }
 
