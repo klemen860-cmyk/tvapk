@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="splash_w">480dp</dimen>
+    <dimen name="splash_h">225dp</dimen>
+</resources>

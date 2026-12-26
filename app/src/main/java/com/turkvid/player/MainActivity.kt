@@ -327,11 +327,14 @@ class MainActivity : Activity() {
             old.byTab?.let { byTab = it; cached = all }
         } else {
             loadingList = true
-            val splash = ImageView(this)
-            splash.setImageResource(R.drawable.ic_launcher)
-            splash.setBackgroundColor(bg)
-            splash.setPadding(dp(96), dp(96), dp(96), dp(96))
+            val splash = View(this)
+            splash.setBackgroundResource(R.drawable.launch)
             splash.isClickable = true
+            val statusColor = window.statusBarColor
+            val navColor = window.navigationBarColor
+            window.statusBarColor = 0xFF111217.toInt()
+            window.navigationBarColor = 0xFF111217.toInt()
+            val shownAt = System.currentTimeMillis()
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
             thread {
@@ -341,9 +344,14 @@ class MainActivity : Activity() {
                     if (isDestroyed) return@runOnUiThread
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
-                    (splash.parent as ViewGroup).removeView(splash)
                     render()
-                    focusGrid(0)
+                    // Liste hemen yüklense de logo en az 1,5 sn görünsün.
+                    splash.postDelayed({
+                        (splash.parent as ViewGroup).removeView(splash)
+                        window.statusBarColor = statusColor
+                        window.navigationBarColor = navColor
+                        focusGrid(0)
+                    }, (1500 - (System.currentTimeMillis() - shownAt)).coerceAtLeast(0))
                     refreshMeta()
                     val saved = File(filesDir, listFile())
                     if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
