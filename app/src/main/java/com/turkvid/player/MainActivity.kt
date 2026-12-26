@@ -33,7 +33,7 @@ import java.net.*
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
-data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null)
+data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null)
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
@@ -79,7 +79,13 @@ fun searchTitles(name: String): List<Pair<String, String?>> {
     t = t.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ").replace(noise, " ")
         .replace(Regex("\\s+"), " ").trim(' ', '-', ':', '.', '_')
     if (t == "") return listOf()
-    if (inside != null) return listOf(t to inside, t to null)
+    if (inside != null) {
+        // "Poldi (2026) Belgesel": yıldan sonraki tür yazısı aramayı bozmasın.
+        val head = name.replace(Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*"), "")
+            .split(Regex("[(\\[]$inside[)\\]]"))[0].replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
+            .replace(noise, " ").replace(Regex("\\s+"), " ").trim(' ', '-', ':', '.', '_', '|')
+        return listOf(head to inside, t to inside, t to null).filter { it.first != "" }.distinct()
+    }
     val last = Regex("^(.+?)[ \\-]+((?:19|20)\\d\\d)$").find(t) ?: return listOf(t to null)
     return listOf(last.groupValues[1] to last.groupValues[2], t to null)
 }
@@ -1051,7 +1057,7 @@ class MainActivity : Activity() {
             if (missing.isEmpty() && target.logo != null) return@thread
             publish("TMDb'den bilgi alınıyor...")
             runCatching {
-                val found = tmdb(apiKey, type, name, known)
+                val found = tmdb(apiKey, type, name, known, target.imdb)
                 if (found == null) publish("TMDb'de bulunamadı")
                 else {
                     for (keys in missing) value(found, keys[0]).let { if (it != "") j.put(keys[0], it) }
@@ -1079,11 +1085,18 @@ class MainActivity : Activity() {
     }
 
     // TMDb kaydını, sunucu bilgisiyle aynı alan adlarına çevirir.
-    private fun tmdb(apiKey: String, type: String, name: String, known: Int = 0): JSONObject? {
-        val cacheKey = "$type:$name:$known"
+    private fun tmdb(apiKey: String, type: String, name: String, known: Int = 0, imdb: String? = null): JSONObject? {
+        val cacheKey = "$type:$name:$known:$imdb"
         tmdbCache[cacheKey]?.let { return JSONObject(it) }
-        // Sunucudaki numara hatalıysa adla aranır.
-        var id = if (known > 0 && runCatching { tmdbGet(apiKey, "$type/$known?language=tr-TR") }.isSuccess) known else 0
+        // Önce listedeki IMDb kodu, sonra sunucudaki TMDb numarası, en son ad.
+        var id = 0
+        if (imdb != null) {
+            val f = tmdbGet(apiKey, "find/$imdb?external_source=imdb_id")
+            id = f.optJSONArray("${type}_results")?.optJSONObject(0)?.optInt("id") ?: 0
+            // Bölüm satırındaki kod bölüme aitse dizinin numarası alınır.
+            if (id == 0 && type == "tv") id = f.optJSONArray("tv_episode_results")?.optJSONObject(0)?.optInt("show_id") ?: 0
+        }
+        if (id == 0 && known > 0 && runCatching { tmdbGet(apiKey, "$type/$known?language=tr-TR") }.isSuccess) id = known
         for ((title, year) in if (id == 0) searchTitles(name) else listOf()) {
             val filter = year?.let { (if (type == "tv") "&first_air_date_year=" else "&year=") + it } ?: ""
             val results = tmdbGet(apiKey, "search/$type?language=tr-TR&query=${URLEncoder.encode(title, "UTF-8")}$filter")
@@ -1606,7 +1619,7 @@ class MainActivity : Activity() {
             fun ask(show: String) = if (show == "" || show == "0") null
                 else runCatching { tmdbGet(apiKey, "tv/$show/season/$n?language=tr-TR") }.getOrNull()
             val found = ask(id)
-                ?: ask(runCatching { tmdb(apiKey, "tv", c.name)?.optString("tmdb_id") }.getOrNull() ?: "")
+                ?: ask(runCatching { tmdb(apiKey, "tv", c.name, imdb = c.imdb)?.optString("tmdb_id") }.getOrNull() ?: "")
                 ?: return@thread
             runOnUiThread {
                 if (detail !== c) return@runOnUiThread
@@ -2116,7 +2129,7 @@ class MainActivity : Activity() {
             if (ep == null) { out[c.url] = c; continue }
             val id = "show:" + c.group + "|" + ep.show.lowercase()
             val show = out[id]
-            if (show == null) out[id] = Ch(ep.show, id, c.group, logo = c.logo)
+            if (show == null) out[id] = Ch(ep.show, id, c.group, logo = c.logo, imdb = c.imdb)
             else if (show.logo == null && c.logo != null) out[id] = show.copy(logo = c.logo)
             found.getOrPut(id) { mutableListOf() }.add(c to ep)
             owner[c.url] = id
@@ -2678,7 +2691,7 @@ class MainActivity : Activity() {
                 val n = "${show.name} S${season}E${e.optString("episode_num")}"
                 val url = link("series", e.optString("id"), e.optString("container_extension").ifBlank { "mp4" })
                 e.optJSONObject("info")?.let { details?.put(url, it) }
-                found.add(Ch(n, url, show.group, logo = show.logo))
+                found.add(Ch(n, url, show.group, logo = show.logo, imdb = show.imdb))
             }
         }
         return found
@@ -2690,7 +2703,7 @@ class MainActivity : Activity() {
         MutableList(a.length()) { i ->
             val o = a.getJSONObject(i)
             fun opt(k: String) = o.optString(k).ifEmpty { null }
-            Watch(Ch(o.getString("n"), o.getString("u"), o.getString("g"), opt("a"), opt("r"), opt("l")),
+            Watch(Ch(o.getString("n"), o.getString("u"), o.getString("g"), opt("a"), opt("r"), opt("l"), opt("i")),
                 o.getLong("p"), o.getLong("d"), o.optInt("pl"), o.optString("s"))
         }
     }.getOrElse { mutableListOf() } }
@@ -2698,7 +2711,7 @@ class MainActivity : Activity() {
     private fun storeResume() {
         val a = JSONArray()
         for (w in resume) a.put(JSONObject().put("n", w.ch.name).put("u", w.ch.url).put("g", w.ch.group)
-            .put("a", w.ch.ua ?: "").put("r", w.ch.ref ?: "").put("l", w.ch.logo ?: "")
+            .put("a", w.ch.ua ?: "").put("r", w.ch.ref ?: "").put("l", w.ch.logo ?: "").put("i", w.ch.imdb ?: "")
             .put("p", w.pos).put("d", w.dur).put("pl", w.list).put("s", w.show))
         prefs.edit().putString("resume", a.toString()).apply()
     }
@@ -3117,19 +3130,24 @@ class MainActivity : Activity() {
         var ua: String? = null
         var ref: String? = null
         var logo: String? = null
+        var imdb: String? = null
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
                 grp = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
                 logo = Regex("tvg-logo=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null }
+                imdb = Regex("imdb-id=\"(tt\\d+)\"").find(line)?.groupValues?.get(1)
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
             } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
                 ref = line.substringAfter('=')
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
-                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo))
+                // Satırda imdb-id yoksa adresin içindeki kod kullanılır.
+                if (imdb == null) imdb = Regex("(?<![A-Za-z0-9])tt\\d{7,9}(?![A-Za-z0-9])").find(line)?.value
+                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb))
                 logo = null
+                imdb = null
                 ua = null
                 ref = null
                 name = ""
