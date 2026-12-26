@@ -864,7 +864,7 @@ class MainActivity : Activity() {
     private var covers = mapOf<String, String?>()    // Afiş görünümünde kategori resmi
 
     private fun mode() = when {
-        atHome -> prefs.getInt(viewKey, 2)
+        atHome -> minOf(prefs.getInt(viewKey, 2), 2)
         view.visibility == View.VISIBLE || eps != null -> 0
         else -> prefs.getInt(viewKey, if (tab == 3) 0 else 3)
     }
@@ -880,7 +880,7 @@ class MainActivity : Activity() {
         p.menu.add(0, 1, 0, "Listeyi güncelle")
         if (eps == null) {
             sub(100, "Sıralama", listOf("Sırasız", "Artan", "Azalan", "Tarihe göre", "Derecelendirmeye göre"), prefs.getInt(sortKey, 0))
-            sub(200, "Görüntüle", listOf("Liste", "Izgara", "Döşeme", "Afiş"), mode())
+            sub(200, "Görüntüle", listOfNotNull("Liste", "Izgara", "Döşeme", if (atHome) null else "Afiş"), mode())
         }
         p.setOnMenuItemClickListener {
             if (it.itemId == 1) updateList(true)
@@ -2050,7 +2050,7 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
-    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); grid.setSelection(0); slide(dir); focusGrid(0) }
+    private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); toTop(); slide(dir); focusGrid(0) }
 
     private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
 
@@ -2147,7 +2147,7 @@ class MainActivity : Activity() {
         if (c != null) tapped = c
         when {
             c == null -> return
-            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); grid.setSelection(0); slide(1); focusGrid(0) }
+            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); toTop(); slide(1); focusGrid(0) }
             eps == null && (isShow(c) || kind(c) == 1) -> openDetail(c)
             group == RESUME && eps == null -> openResume(c)
             else -> {
@@ -2170,6 +2170,12 @@ class MainActivity : Activity() {
             grid.requestFocus()
             grid.setSelection(at)
         }
+    }
+
+    // Dokunmatik GridView setSelection(0)'ı bazen yok sayar; adaptör yeniden bağlanınca konum sıfırlanır.
+    private fun toTop() {
+        grid.adapter = list
+        grid.setSelection(0)
     }
 
     private fun goBack() {
