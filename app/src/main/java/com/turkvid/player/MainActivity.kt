@@ -511,22 +511,21 @@ class MainActivity : Activity() {
 
         infoRow = LinearLayout(this)
         infoRow.gravity = Gravity.CENTER_VERTICAL
-        infoRow.setPadding(dp(16), dp(2), 0, 0)
+        infoRow.setPadding(dp(66), 0, dp(80), 0)     // yazı ilerleme çubuğunun başında
         thumb = ImageView(this)
-        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
-        infoRow.addView(thumb, LinearLayout.LayoutParams(dp(24), dp(34)))
+        thumb.scaleType = ImageView.ScaleType.FIT_CENTER
+        infoRow.addView(thumb, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(8) })
         val names = column()
-        names.setPadding(dp(28), 0, dp(12), 0)
+        names.setPadding(0, 0, 0, 0)
         videoName = label("", 15f, 0xFFEEEEEE.toInt())
         videoName.setSingleLine()
         videoName.ellipsize = TextUtils.TruncateAt.END
+        videoName.setShadowLayer(6f, 0f, 0f, 0xFF000000.toInt())
         videoGroup = time()
         videoGroup.setSingleLine()
         names.addView(videoName)
-        names.addView(videoGroup)
         infoRow.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         remaining = time()
-        infoRow.addView(remaining, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.BOTTOM; rightMargin = dp(2) })
         bar.addView(infoRow)
 
         val line = LinearLayout(this)
@@ -626,7 +625,7 @@ class MainActivity : Activity() {
 
     // Dikey ekrandaki küçük oynatıcıda bilgi satırı ve orta düğme gizlenir.
     private fun layoutControls() {
-        infoRow.visibility = View.GONE
+        infoRow.visibility = View.VISIBLE
         playBig.visibility = View.GONE
         val side = if (full) dp(20) else dp(6)
         (bar.layoutParams as FrameLayout.LayoutParams).setMargins(side, 0, side, if (full) dp(16) else dp(4))
@@ -660,11 +659,15 @@ class MainActivity : Activity() {
         total.text = if (known) clock(length) else "CANLI"
         remaining.text = if (known) clock(length - player.currentPosition) else ""
         val c = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId } ?: return
-        videoName.text = c.name
-        videoGroup.text = c.group
+        // Dizide "Ad S01E01", film ve kanalda puan yazısı olmadan ad.
+        val ep = episodeOf(c.name)
+        videoName.text = if (ep != null) "%s S%02dE%02d".format(ep.show, ep.season, ep.number)
+            else c.name.replace(scoreText, "").trim()
+        thumb.visibility = if (c.logo.isNullOrEmpty()) View.GONE else View.VISIBLE
         val picture = c.logo?.let { images.get(it) }
         if (picture != null) thumb.setImageBitmap(picture)
         else { thumb.setImageDrawable(null); poster(thumb, c.logo) }
+        thumb.setBackgroundColor(0)
     }
 
     private fun playPause() {
