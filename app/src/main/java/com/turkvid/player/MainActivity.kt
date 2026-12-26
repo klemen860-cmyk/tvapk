@@ -588,6 +588,19 @@ class MainActivity : Activity() {
         scaleButton = button(R.drawable.ic_scale) { chooseScale() }
         scaleButton.setPadding(dp(6), dp(6), dp(6), dp(6))
         controls.addView(scaleButton)
+        if (!tv) {
+            val exit = TextView(this)
+            exit.text = "←"
+            exit.textSize = 30f
+            exit.gravity = Gravity.CENTER
+            exit.setTextColor(0xFFFFFFFF.toInt())
+            exit.setShadowLayer(6f, 0f, 0f, 0xFF000000.toInt())
+            exit.contentDescription = "Geri"
+            exit.setOnClickListener { closePlayer() }
+            controls.addView(exit, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(8), dp(8), 0, 0)
+            })
+        }
 
         // Dokunma ve kaydırma hareketleri; kontroller açıkken de çalışır.
         val detector = GestureDetector(this, gestures)
@@ -3127,6 +3140,12 @@ class MainActivity : Activity() {
         play(Ch(name, uri.toString(), LOCAL), locals())
     }
 
+    // Videodan tamamen çıkar; ekran dönüşü kilitli olsa da çalışır.
+    private fun closePlayer() {
+        if (full) fullscreen(false)
+        goBack()
+    }
+
     private fun fullscreen(on: Boolean) {
         // Otomatik döndür kapalıyken ekran sabit kalır, açıkken telefonu izler.
         val auto = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
@@ -3186,7 +3205,8 @@ class MainActivity : Activity() {
             picker.visibility == View.VISIBLE -> closePicker()
             tv && view.visibility == View.VISIBLE && controls.visibility == View.VISIBLE ->
                 controls.visibility = View.GONE
-            full && !tv -> fullscreen(false)
+            full && !tv -> if (resources.configuration.smallestScreenWidthDp >= 600) closePlayer()
+                else fullscreen(false)
             view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
             else -> super.onBackPressed()
         }
