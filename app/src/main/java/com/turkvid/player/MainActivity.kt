@@ -260,8 +260,11 @@ class MainActivity : Activity() {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // Yükleme uzun sürse de oynatma başlayınca kontroller kapanır.
-                controls.removeCallbacks(hide)
-                if (isPlaying) controls.postDelayed(hide, if (tv) 3000L else 2000L)
+                // Canlıda yükleme beklenmez: başlamış gizlenme süresi işlemeye devam eder.
+                if (!isLive() || !player.playWhenReady) {
+                    controls.removeCallbacks(hide)
+                    if (isPlaying) controls.postDelayed(hide, hideDelay())
+                }
                 updateControls()
             }
             override fun onPlaybackStateChanged(state: Int) {
@@ -279,6 +282,7 @@ class MainActivity : Activity() {
             }
             override fun onTracksChanged(tracks: Tracks) {
                 audioButton.alpha = if (audioTracks().size > 1) 1f else 0.4f
+                autoSubtitle(tracks)
             }
             override fun onVideoSizeChanged(size: VideoSize) { view.post { applyScale() } }
             override fun onPlayerError(error: PlaybackException) {
@@ -468,12 +472,15 @@ class MainActivity : Activity() {
             controls.postDelayed(this, 500)
         }
     }
-    private val hide = Runnable { if (player.isPlaying && !dragging) controls.visibility = View.GONE }
+    private val hide = Runnable {
+        if (!dragging && (player.isPlaying || isLive() && player.playWhenReady)) controls.visibility = View.GONE
+    }
+    private fun hideDelay() = if (isLive()) 1000L else if (tv) 3000L else 2000L
 
     private fun showControls() {
         controls.visibility = View.VISIBLE
         controls.removeCallbacks(hide)
-        controls.postDelayed(hide, if (tv) 3000L else 2000L)
+        controls.postDelayed(hide, hideDelay())
         updateControls()
     }
 
@@ -529,6 +536,63 @@ class MainActivity : Activity() {
         }
         play(next, items)
         controls.visibility = View.GONE
+        if (type == 3) showChannel(next)
+    }
+
+    // Kanal değiştirirken sağ üstte logo ve ad 2 sn görünür.
+    private lateinit var badge: LinearLayout
+    private lateinit var badgeLogo: ImageView
+    private lateinit var badgeName: TextView
+    private val hideBadge = Runnable { badge.visibility = View.GONE }
+
+    private fun showChannel(c: Ch) {
+        badgeName.text = c.name.replace(scoreText, "").trim()
+        badgeLogo.visibility = if (c.logo.isNullOrEmpty()) View.GONE else View.VISIBLE
+        badgeLogo.setImageDrawable(null)
+        poster(badgeLogo, c.logo)
+        badgeLogo.setBackgroundColor(0)
+        badge.visibility = View.VISIBLE
+        badge.removeCallbacks(hideBadge)
+        badge.postDelayed(hideBadge, 2000)
+    }
+
+    // Film ve dizide: Türkçe ses varsa altyazı kapalı, yoksa açık gelir.
+    // Her videoda bir kez uygulanır; CC düğmesinden yapılan seçim korunur.
+    private var subtitleFor: String? = null
+
+    private fun autoSubtitle(tracks: Tracks) {
+        val url = player.currentMediaItem?.mediaId ?: return
+        if (tracks.groups.isEmpty() || url == subtitleFor) return
+        subtitleFor = url
+        val b = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        if (!isLive()) {
+            val turkishWords = Regex("t[üu]rk[çc]e|dublaj|turkish", RegexOption.IGNORE_CASE)
+            fun turkish(f: Format) = f.language?.substringBefore('-') in listOf("tr", "tur") ||
+                turkishWords.containsMatchIn(f.label ?: "")
+            val sounds = audioTracks()
+            val sound = sounds.firstOrNull { (g, i) -> turkish(g.getTrackFormat(i)) }
+            // Ses dili hiç belirtilmemişse videonun adına bakılır.
+            val name = queue.firstOrNull { it.url == url }?.name?.lowercase() ?: ""
+            val unknown = sounds.all { (g, i) -> g.getTrackFormat(i).language.let { it == null || it == "und" } }
+            val named = unknown && ("dublaj" in name || "türkçe" in name && "altyaz" !in name)
+            if (sound != null || named) {
+                b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                if (sound != null && !sound.first.isTrackSelected(sound.second))
+                    b.setOverrideForType(TrackSelectionOverride(sound.first.mediaTrackGroup, sound.second))
+            } else {
+                val texts = tracksOf(C.TRACK_TYPE_TEXT)
+                fun find(vararg codes: String) = texts.firstOrNull { (g, i) ->
+                    g.getTrackFormat(i).language?.substringBefore('-') in codes
+                }
+                val pick = find("tr", "tur")
+                    ?: texts.firstOrNull { (g, i) -> turkishWords.containsMatchIn(g.getTrackFormat(i).label ?: "") }
+                    ?: find("en", "eng") ?: texts.firstOrNull()
+                if (pick != null) b.setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second))
+            }
+        }
+        player.trackSelectionParameters = b.build()
     }
 
     // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses; çift dokunma 15 sn sarar.
@@ -703,6 +767,22 @@ class MainActivity : Activity() {
         controls.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
         view.addView(touch, FrameLayout.LayoutParams(-1, -1))
         view.addView(controls, FrameLayout.LayoutParams(-1, -1))
+        badge = LinearLayout(this)
+        badge.gravity = Gravity.CENTER_VERTICAL
+        badge.background = GradientDrawable().apply { setColor(0xCC222228.toInt()); cornerRadius = dp(8).toFloat() }
+        badge.setPadding(dp(14), dp(8), dp(14), dp(8))
+        badge.visibility = View.GONE
+        badgeName = label("", 18f, 0xFFFFFFFF.toInt())
+        badgeName.setSingleLine()
+        badgeName.ellipsize = TextUtils.TruncateAt.END
+        badgeName.maxWidth = dp(240)
+        badgeLogo = ImageView(this)
+        badgeLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+        badge.addView(badgeName)
+        badge.addView(badgeLogo, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(10) })
+        view.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(20), dp(24), 0)
+        })
         hint = label("", 18f, 0xFFFFFFFF.toInt())
         hint.background = GradientDrawable().apply { setColor(0xCC222228.toInt()); cornerRadius = dp(8).toFloat() }
         hint.setPadding(dp(18), dp(10), dp(18), dp(10))
@@ -2749,6 +2829,8 @@ class MainActivity : Activity() {
         queue = from.subList(maxOf(0, i - 100), minOf(from.size, i + 100))
         tried.clear()
         again.clear()
+        subtitleFor = null
+        badge.visibility = View.GONE
         failure.visibility = View.GONE
         useHeaders(c.url)
         val items = queue.map { media(it.url) }
