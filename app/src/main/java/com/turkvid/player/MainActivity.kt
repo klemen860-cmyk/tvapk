@@ -1270,12 +1270,14 @@ class MainActivity : Activity() {
     // ---- Film / dizi detay sayfası ----
     private var detail: Ch? = null
     private var detailBox: FrameLayout? = null
+    private var restoring: Pair<Int, Any?>? = null     // çizimi bekleyen kaydırma konumu ve seçim
     private var detailFrom = listOf<Ch>()
     private var detailInfo = JSONObject()
     private var detailNote = ""
 
     private fun openDetail(c: Ch) {
         closeDetail()
+        restoring = null
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
             .hideSoftInputFromWindow(search.windowToken, 0)
         detail = c
@@ -1392,8 +1394,10 @@ class MainActivity : Activity() {
         val white = 0xFFE4E6EF.toInt()
         val soft = 0xFFC9CCD8.toInt()
         val muted = 0xFF8D93A6.toInt()
-        val scrolled = (box.findViewWithTag<View>("scroll") as? ScrollView)?.scrollY ?: 0
-        val focused = box.findFocus()?.tag
+        // Önceki çizim henüz ekrana gelmediyse onun hatırladığı konum ve seçim kullanılır.
+        val (scrolled, focused) = restoring
+            ?: (((box.findViewWithTag<View>("scroll") as? ScrollView)?.scrollY ?: 0) to box.findFocus()?.tag)
+        restoring = scrolled to focused
         box.removeAllViews()
 
         fun first(vararg keys: String) = keys.map { value(j, it) }.firstOrNull { it != "" } ?: ""
@@ -1597,9 +1601,14 @@ class MainActivity : Activity() {
         scroll.addView(page)
         box.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         // İlk çizimden önce eski konuma getirilir.
-        scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+        // Dinleyici pencereye eklenir: sayfa yeniden çizilse de her zaman silinebilir. Silinemezse
+        // her karede seçimi "Oynat"a geri çeker ve kumanda hareket etmez.
+        val watcher = window.decorView.viewTreeObserver
+        watcher.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                window.decorView.viewTreeObserver.removeOnPreDrawListener(this)
+                if (scroll.parent == null || detailBox !== box) return true     // yerine yenisi çizildi
+                restoring = null
                 scroll.scrollTo(0, scrolled)
                 val again = focused?.let { box.findViewWithTag<View>(it) }
                 (again ?: box.findViewWithTag<View>("main"))?.requestFocus()
