@@ -2532,7 +2532,7 @@ class MainActivity : Activity() {
         }
         tabs.removeAllViews()
         val onTabs = tabs.hasFocus()
-        for ((name, t) in listOf("Kanallar" to 3, "Filmler" to 1, "Diziler" to 2)) {
+        for ((name, t) in listOf("CANLI" to 3, "FiLM" to 1, "DiZi" to 2)) {
             val v = label(name, 16f, if (t == tab) accent else dim)
             v.gravity = Gravity.CENTER
             v.background = pressable(if (t == tab) card else bg)
