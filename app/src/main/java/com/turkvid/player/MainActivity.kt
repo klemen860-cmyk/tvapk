@@ -848,6 +848,12 @@ class MainActivity : Activity() {
             if (on) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
     }
 
+    private var diagnosis: Toast? = null
+    private fun diagnose(text: String) {
+        diagnosis?.cancel()
+        diagnosis = Toast.makeText(this, text, Toast.LENGTH_LONG).also { it.show() }
+    }
+
     // Detay sayfasında yön tuşları: sıradaki düğme / bölüm seçilir, seçilecek yoksa sayfa kayar.
     private fun detailKey(box: FrameLayout, direction: Int) {
         val scroll = box.findViewWithTag<View>("scroll") as? ScrollView ?: return
@@ -868,6 +874,13 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val page = detailBox
+        // GEÇİCİ TANI: detay sayfasında basılan tuş ve seçili öğe ekranda gösterilir.
+        if (page != null && page.visibility == View.VISIBLE && e.action == KeyEvent.ACTION_UP) page.post {
+            val at = page.findFocus()
+            diagnose("TANI " + KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_") +
+                " | seçili: " + (if (at == null) "yok" else at.tag?.toString() ?: at.javaClass.simpleName) +
+                " | dokunma modu: " + page.isInTouchMode + " | sheet: " + (sheet != null))
+        }
         if (page != null && page.visibility == View.VISIBLE && sheet == null) {
             val direction = when (e.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
@@ -1300,6 +1313,7 @@ class MainActivity : Activity() {
         detailBox = box
         showDetail(true)
         drawDetail()
+        diagnose("TANI sürümü açık")
         if (isShow(c)) loadEpisodes(c)
         fetchInfo(c, if (isShow(c)) "tv" else "movie") { j, note ->
             if (detail === c) {
