@@ -68,12 +68,22 @@ fun episodeOf(raw: String): Ep? {
     return Ep(show, m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toInt(), title)
 }
 
+private val scoreNumber = Regex("\\d{1,2}([.,]\\d)?")
+private val prefixText = Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*")
+private val yearText = Regex("^(.*?[^\\s|\\-])[\\s|\\-]*[(\\[]((?:19|20)\\d\\d)[)\\]]")
+private val groupAttr = Regex("group-title=\"([^\"]*)\"")
+private val logoAttr = Regex("tvg-logo=\"([^\"]*)\"")
+private val imdbAttr = Regex("imdb-id=\"(tt\\d+)\"")
+private val imdbInUrl = Regex("(?<![A-Za-z0-9])tt\\d{7,9}(?![A-Za-z0-9])")
+
 // "TR: Düşler Ülkesi (2019) Dublaj | IMDb ⭐7.0" -> "Düşler Ülkesi (2019)" ve 7.0
 private fun filmName(raw: String): Pair<String, Double> {
-    val score = scoreText.find(raw)?.let { Regex("\\d{1,2}([.,]\\d)?").find(it.value)?.value }
+    val scored = raw.contains('⭐') || raw.contains('★') || raw.contains("imdb", true)
+    val score = if (!scored) 0.0 else scoreText.find(raw)?.let { scoreNumber.find(it.value)?.value }
         ?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it <= 10 } ?: 0.0
-    val t = raw.replace(scoreText, "").replace(Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*"), "")
-    val m = Regex("^(.*?[^\\s|\\-])[\\s|\\-]*[(\\[]((?:19|20)\\d\\d)[)\\]]").find(t)
+    var t = if (scored) raw.replace(scoreText, "") else raw
+    if (t.any { it == ':' || it == '|' || it == '-' }) t = t.replace(prefixText, "")
+    val m = if (t.any { it == '(' || it == '[' }) yearText.find(t) else null
     val name = m?.let { "${it.groupValues[1]} (${it.groupValues[2]})" } ?: t.trim(' ', '|', '-')
     return name.ifBlank { raw } to score
 }
@@ -350,24 +360,20 @@ class MainActivity : Activity() {
             val navColor = window.navigationBarColor
             window.statusBarColor = 0xFF111217.toInt()
             window.navigationBarColor = 0xFF111217.toInt()
-            val shownAt = System.currentTimeMillis()
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
             thread {
-                val found = runCatching { parse(File(filesDir, listFile(id)).readText()) }.getOrDefault(listOf())
+                val found = runCatching { load(File(filesDir, listFile(id))) }.getOrDefault(listOf())
                 runCatching { readMeta() }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
                     render()
-                    // Liste hemen yüklense de logo en az 1,5 sn görünsün.
-                    splash.postDelayed({
-                        (splash.parent as ViewGroup).removeView(splash)
-                        window.statusBarColor = statusColor
-                        window.navigationBarColor = navColor
-                        focusGrid(0)
-                    }, (1500 - (System.currentTimeMillis() - shownAt)).coerceAtLeast(0))
+                    (splash.parent as ViewGroup).removeView(splash)
+                    window.statusBarColor = statusColor
+                    window.navigationBarColor = navColor
+                    focusGrid(0)
                     refreshMeta()
                     val saved = File(filesDir, listFile())
                     if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
@@ -2840,7 +2846,7 @@ class MainActivity : Activity() {
         connection.forEach { val v = target.optString(it); if (v == "") e.remove(it) else e.putString(it, v) }
         e.apply()
         val file = File(filesDir, listFile())
-        all = runCatching { parse(file.readText()) }.getOrDefault(listOf())
+        all = runCatching { load(file) }.getOrDefault(listOf())
         meta = mapOf()
         runCatching { readMeta() }
         group = null
@@ -3141,6 +3147,34 @@ class MainActivity : Activity() {
         }
     }
 
+    // Çözümlenmiş liste saklanır; liste veya uygulama değişmedikçe açılışta yeniden çözümlenmez.
+    private fun load(file: File): List<Ch> {
+        val cache = File(cacheDir, file.name + ".bin")
+        val stamp = "${file.length()}:${file.lastModified()}:" +
+            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        runCatching {
+            java.io.DataInputStream(cache.inputStream().buffered(1 shl 16)).use { d ->
+                check(d.readUTF() == stamp)
+                fun opt() = d.readUTF().ifEmpty { null }
+                return List(d.readInt()) {
+                    Ch(d.readUTF(), d.readUTF(), d.readUTF(), opt(), opt(), opt(), opt(), d.readDouble())
+                }
+            }
+        }
+        val found = parse(file.readText())
+        runCatching {
+            java.io.DataOutputStream(cache.outputStream().buffered(1 shl 16)).use { d ->
+                d.writeUTF(stamp)
+                d.writeInt(found.size)
+                for (c in found) {
+                    for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) d.writeUTF(v ?: "")
+                    d.writeDouble(c.rating)
+                }
+            }
+        }.onFailure { cache.delete() }
+        return found
+    }
+
     private fun parse(text: String): List<Ch> {
         val out = ArrayList<Ch>()
         var name = ""
@@ -3152,9 +3186,9 @@ class MainActivity : Activity() {
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
-                grp = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
-                logo = Regex("tvg-logo=\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null }
-                imdb = Regex("imdb-id=\"(tt\\d+)\"").find(line)?.groupValues?.get(1)
+                grp = groupAttr.find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
+                logo = logoAttr.find(line)?.groupValues?.get(1)?.ifBlank { null }
+                imdb = if (line.contains("imdb-id")) imdbAttr.find(line)?.groupValues?.get(1) else null
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
@@ -3162,11 +3196,15 @@ class MainActivity : Activity() {
                 ref = line.substringAfter('=')
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
                 // Satırda imdb-id yoksa adresin içindeki kod kullanılır.
-                if (imdb == null) imdb = Regex("(?<![A-Za-z0-9])tt\\d{7,9}(?![A-Za-z0-9])").find(line)?.value
+                if (imdb == null && line.contains("tt")) imdb = imdbInUrl.find(line)?.value
                 var entry = Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb)
                 // Yalnız filmlerin adı sadeleştirilir; canlı yayın ve bölümler olduğu gibi kalır.
-                if (kind(entry) == 1 && episodeOf(entry.name) == null)
-                    filmName(entry.name).let { entry = entry.copy(name = it.first, rating = it.second) }
+                if (kind(entry) == 1) {
+                    val (clean, rating) = filmName(entry.name)
+                    // Bölüm denetimi yavaş olduğu için yalnız ad gerçekten değişecekse yapılır.
+                    if ((clean != entry.name || rating > 0) && episodeOf(entry.name) == null)
+                        entry = entry.copy(name = clean, rating = rating)
+                }
                 out.add(entry)
                 logo = null
                 imdb = null
