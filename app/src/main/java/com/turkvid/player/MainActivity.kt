@@ -363,13 +363,21 @@ class MainActivity : Activity() {
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
             thread {
+                val began = SystemClock.uptimeMillis()
                 val found = runCatching { load(File(filesDir, listFile(id))) }.getOrDefault(listOf())
                 runCatching { readMeta() }
+                val listTime = SystemClock.uptimeMillis() - began
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
+                    val drawing = SystemClock.uptimeMillis()
                     render()
+                    // GEÇİCİ: açılışta sürenin nerede geçtiğini gösterir.
+                    val ended = SystemClock.uptimeMillis()
+                    Toast.makeText(this, "SÜRE toplam ${ended - android.os.Process.getStartUptimeMillis()} ms | liste $listTime ms (" +
+                        (if (fromCache) "kayıttan" else "çözümlendi") + ") | ekran ${ended - drawing} ms | ${found.size} içerik",
+                        Toast.LENGTH_LONG).show()
                     (splash.parent as ViewGroup).removeView(splash)
                     window.statusBarColor = statusColor
                     window.navigationBarColor = navColor
@@ -3259,7 +3267,9 @@ class MainActivity : Activity() {
     private fun apply(text: String, notify: Boolean = true, keep: Boolean = false) {
         val found = parse(text)
         require(found.isNotEmpty())
-        File(filesDir, listFile()).writeText(text)
+        val file = File(filesDir, listFile())
+        file.writeText(text)
+        writeCache(file, found)
         runOnUiThread {
             all = found
             if (!keep) { group = null; eps = null }
@@ -3270,23 +3280,35 @@ class MainActivity : Activity() {
     }
 
     // Çözümlenmiş liste saklanır; liste veya uygulama değişmedikçe açılışta yeniden çözümlenmez.
+    @Volatile private var fromCache = false
+
+    private fun cacheOf(file: File) = File(cacheDir, file.name + ".bin")
+
+    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:" +
+        packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+
     private fun load(file: File): List<Ch> {
-        val cache = File(cacheDir, file.name + ".bin")
-        val stamp = "${file.length()}:${file.lastModified()}:" +
-            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        fromCache = true
         runCatching {
-            java.io.DataInputStream(cache.inputStream().buffered(1 shl 16)).use { d ->
-                check(d.readUTF() == stamp)
+            java.io.DataInputStream(cacheOf(file).inputStream().buffered(1 shl 16)).use { d ->
+                check(d.readUTF() == stampOf(file))
                 fun opt() = d.readUTF().ifEmpty { null }
                 return List(d.readInt()) {
                     Ch(d.readUTF(), d.readUTF(), d.readUTF(), opt(), opt(), opt(), opt(), d.readDouble())
                 }
             }
         }
+        fromCache = false
         val found = parse(file.readText())
+        writeCache(file, found)
+        return found
+    }
+
+    private fun writeCache(file: File, found: List<Ch>) {
+        val cache = cacheOf(file)
         runCatching {
             java.io.DataOutputStream(cache.outputStream().buffered(1 shl 16)).use { d ->
-                d.writeUTF(stamp)
+                d.writeUTF(stampOf(file))
                 d.writeInt(found.size)
                 for (c in found) {
                     for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) d.writeUTF(v ?: "")
@@ -3294,7 +3316,6 @@ class MainActivity : Activity() {
                 }
             }
         }.onFailure { cache.delete() }
-        return found
     }
 
     private fun parse(text: String): List<Ch> {
