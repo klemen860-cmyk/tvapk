@@ -422,21 +422,13 @@ class MainActivity : Activity() {
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
             thread {
-                val began = SystemClock.uptimeMillis()
                 val found = runCatching { load(File(filesDir, listFile(id))) }.getOrDefault(listOf())
                 runCatching { readMeta() }
-                val listTime = SystemClock.uptimeMillis() - began
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
-                    val drawing = SystemClock.uptimeMillis()
                     render()
-                    // GEÇİCİ: açılışta sürenin nerede geçtiğini gösterir.
-                    val ended = SystemClock.uptimeMillis()
-                    Toast.makeText(this, "SÜRE toplam ${ended - android.os.Process.getStartUptimeMillis()} ms | liste $listTime ms (" +
-                        (if (fromCache) "kayıttan" else "çözümlendi") + ") | ekran ${ended - drawing} ms | ${found.size} içerik$cacheNote",
-                        Toast.LENGTH_LONG).show()
                     (splash.parent as ViewGroup).removeView(splash)
                     window.statusBarColor = statusColor
                     window.navigationBarColor = navColor
@@ -3339,9 +3331,6 @@ class MainActivity : Activity() {
     }
 
     // Çözümlenmiş liste saklanır; liste veya çözümleme kuralları değişmedikçe açılışta yeniden çözümlenmez.
-    @Volatile private var fromCache = false
-    @Volatile private var cacheNote = ""        // GEÇİCİ: kayıt okunamaz / yazılamazsa nedeni
-
     // cacheDir değil filesDir: TV'de yer azalınca Android önbelleği kendiliğinden siler.
     private fun cacheOf(file: File) = File(filesDir, file.name + ".bin")
 
@@ -3349,11 +3338,7 @@ class MainActivity : Activity() {
     private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-2"
 
     private fun load(file: File): List<Ch> {
-        cacheNote = ""
-        fromCache = true
         runCatching { return readList(cacheOf(file), stampOf(file)) }
-            .onFailure { cacheNote = " | okuma: ${it.javaClass.simpleName}" }
-        fromCache = false
         val found = parse(file.readText())
         writeCache(file, found)
         return found
@@ -3361,10 +3346,7 @@ class MainActivity : Activity() {
 
     private fun writeCache(file: File, found: List<Ch>) {
         val cache = cacheOf(file)
-        runCatching { writeList(cache, stampOf(file), found) }.onFailure {
-            cache.delete()
-            cacheNote += " | yazma: ${it.javaClass.simpleName} ${it.message.orEmpty().take(60)}"
-        }
+        runCatching { writeList(cache, stampOf(file), found) }.onFailure { cache.delete() }
     }
 
     private fun parse(text: String): List<Ch> {
