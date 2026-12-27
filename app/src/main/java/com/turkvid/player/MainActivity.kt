@@ -33,7 +33,7 @@ import java.net.*
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
-data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null)
+data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null, val rating: Double = 0.0)
 
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
@@ -66,6 +66,16 @@ fun episodeOf(raw: String): Ep? {
     if (show == "") return null
     val title = name.substring(m.range.last + 1).trim(' ', '-', '_', '.', '|', ':', ')', ']')
     return Ep(show, m.groupValues[1].toIntOrNull() ?: 1, m.groupValues[2].toInt(), title)
+}
+
+// "TR: Düşler Ülkesi (2019) Dublaj | IMDb ⭐7.0" -> "Düşler Ülkesi (2019)" ve 7.0
+private fun filmName(raw: String): Pair<String, Double> {
+    val score = scoreText.find(raw)?.let { Regex("\\d{1,2}([.,]\\d)?").find(it.value)?.value }
+        ?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it <= 10 } ?: 0.0
+    val t = raw.replace(scoreText, "").replace(Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*"), "")
+    val m = Regex("^(.*?[^\\s|\\-])[\\s|\\-]*[(\\[]((?:19|20)\\d\\d)[)\\]]").find(t)
+    val name = m?.let { "${it.groupValues[1]} (${it.groupValues[2]})" } ?: t.trim(' ', '|', '-')
+    return name.ifBlank { raw } to score
 }
 
 // "TR: Film Adı (2024) 1080p Dublaj" gibi adlardan TMDb'de denenecek (ad, yıl) çiftleri.
@@ -939,13 +949,15 @@ class MainActivity : Activity() {
         1 -> items.sortedBy { it.name.lowercase() }
         2 -> items.sortedByDescending { it.name.lowercase() }
         3 -> items.sortedByDescending { meta[key(it)]?.second ?: 0L }
-        4 -> items.sortedByDescending { meta[key(it)]?.first ?: 0.0 }
+        4 -> items.sortedByDescending { ratingOf(it) }
         else -> items
     }
 
     private val movieId = Regex("/movie/.*/(\\d+)\\.")
     private fun key(c: Ch) = if (c.url.startsWith("series:")) "s:" + c.url.substringAfter(':')
         else movieId.find(c.url)?.let { "m:" + it.groupValues[1] }
+
+    private fun ratingOf(c: Ch) = meta[key(c)]?.first?.takeIf { it > 0 } ?: c.rating
 
     private fun readMeta() {
         meta = File(filesDir, metaFile()).readLines().map { it.split("|") }
@@ -1165,7 +1177,7 @@ class MainActivity : Activity() {
         }
         if (inSheet) text.addView(label(c.name, 20f, color).apply { setTypeface(null, 1) })
         add("Tür", "genre", fallback = c.group)
-        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
+        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: ratingOf(c)
         if (score > 0) {
             val stars = Math.round(score / 2).toInt().coerceIn(0, 5)
             text.addView(label("★".repeat(stars) + "☆".repeat(5 - stars) + "  ($score)", 22f, accent))
@@ -1379,7 +1391,7 @@ class MainActivity : Activity() {
         chip(first("genre").ifEmpty { c.group }.split(",", "/").map { it.trim() }
             .filter { it != "" }.take(if (show) 3 else 1).joinToString(" · "))
         chip(first("country").split(",")[0].trim())
-        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: meta[key(c)]?.first ?: 0.0
+        val score = j.optString("rating").toDoubleOrNull()?.takeIf { it > 0 } ?: ratingOf(c)
         if (score > 0) chip("★ " + (Math.round(score * 10) / 10.0).toString().removeSuffix(".0"), 0xFFF5C542.toInt())
         text.addView(HorizontalScrollView(this).apply {
             isFocusable = false
@@ -2068,7 +2080,7 @@ class MainActivity : Activity() {
                 else if (m == 3) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
             poster(pic, c.logo)
             frame.addView(pic, FrameLayout.LayoutParams(-1, -1))
-            val score = meta[key(c)]?.first ?: 0.0
+            val score = ratingOf(c)
             if (score > 0) {
                 val badge = label("★ $score", 13f, 0xFFFFEB3B.toInt())
                 badge.setBackgroundColor(0xAA222228.toInt())
@@ -2195,7 +2207,7 @@ class MainActivity : Activity() {
                     3 -> names.sortedByDescending { g -> groups.getValue(g).maxOf { meta[key(it)]?.second ?: 0L } }
                     4 -> {
                         val score = groups.mapValues { (_, l) ->
-                            l.mapNotNull { meta[key(it)]?.first?.takeIf { r -> r > 0 } }.average().takeUnless { it.isNaN() } ?: 0.0
+                            l.mapNotNull { ratingOf(it).takeIf { r -> r > 0 } }.average().takeUnless { it.isNaN() } ?: 0.0
                         }
                         names.sortedByDescending { score.getValue(it) }
                     }
@@ -2709,7 +2721,7 @@ class MainActivity : Activity() {
         MutableList(a.length()) { i ->
             val o = a.getJSONObject(i)
             fun opt(k: String) = o.optString(k).ifEmpty { null }
-            Watch(Ch(o.getString("n"), o.getString("u"), o.getString("g"), opt("a"), opt("r"), opt("l"), opt("i")),
+            Watch(Ch(o.getString("n"), o.getString("u"), o.getString("g"), opt("a"), opt("r"), opt("l"), opt("i"), o.optDouble("o", 0.0)),
                 o.getLong("p"), o.getLong("d"), o.optInt("pl"), o.optString("s"))
         }
     }.getOrElse { mutableListOf() } }
@@ -2717,7 +2729,7 @@ class MainActivity : Activity() {
     private fun storeResume() {
         val a = JSONArray()
         for (w in resume) a.put(JSONObject().put("n", w.ch.name).put("u", w.ch.url).put("g", w.ch.group)
-            .put("a", w.ch.ua ?: "").put("r", w.ch.ref ?: "").put("l", w.ch.logo ?: "").put("i", w.ch.imdb ?: "")
+            .put("a", w.ch.ua ?: "").put("r", w.ch.ref ?: "").put("l", w.ch.logo ?: "").put("i", w.ch.imdb ?: "").put("o", w.ch.rating)
             .put("p", w.pos).put("d", w.dur).put("pl", w.list).put("s", w.show))
         prefs.edit().putString("resume", a.toString()).apply()
     }
@@ -3151,7 +3163,11 @@ class MainActivity : Activity() {
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
                 // Satırda imdb-id yoksa adresin içindeki kod kullanılır.
                 if (imdb == null) imdb = Regex("(?<![A-Za-z0-9])tt\\d{7,9}(?![A-Za-z0-9])").find(line)?.value
-                out.add(Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb))
+                var entry = Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb)
+                // Yalnız filmlerin adı sadeleştirilir; canlı yayın ve bölümler olduğu gibi kalır.
+                if (kind(entry) == 1 && episodeOf(entry.name) == null)
+                    filmName(entry.name).let { entry = entry.copy(name = it.first, rating = it.second) }
+                out.add(entry)
                 logo = null
                 imdb = null
                 ua = null
