@@ -59,7 +59,15 @@ private val episodePatterns = listOf(
 // Bölüm adına eklenen puan yazısı: "IMDb ⭐8.1", "(IMDB: 7,9)", "★ 8"
 private val scoreText = Regex("[ \\-|(\\[]*(IMDb *:? *[⭐★]?\uFE0F?|[⭐★]\uFE0F?) *\\d{1,2}([.,]\\d)?(/10)?[)\\]]?", RegexOption.IGNORE_CASE)
 
+// Düzenli ifadeler TV'de yavaş: önce basit bir harf taraması yapılır.
+private fun hasSeasonCode(s: String): Boolean {
+    for (i in 0 until s.length - 1) if ((s[i] == 'S' || s[i] == 's') && s[i + 1].isDigit()) return true
+    return false
+}
+
 fun episodeOf(raw: String): Ep? {
+    if (!hasSeasonCode(raw) && !raw.contains("sezon", true) && !raw.contains("lüm", true) &&
+        !raw.contains("lum", true)) return null
     val name = raw.replace(scoreText, "")
     val m = episodePatterns.firstNotNullOfOrNull { it.find(name) } ?: return null
     val show = name.substring(0, m.range.first).trim(' ', '-', '_', '.', '|', ':', '(', '[')
@@ -70,21 +78,38 @@ fun episodeOf(raw: String): Ep? {
 
 private val scoreNumber = Regex("\\d{1,2}([.,]\\d)?")
 private val prefixText = Regex("^\\s*(TR|EN|DE|FR|NL|AR|US|UK|4K)\\s*[:|\\-]\\s*")
-private val yearText = Regex("^(.*?[^\\s|\\-])[\\s|\\-]*[(\\[]((?:19|20)\\d\\d)[)\\]]")
-private val groupAttr = Regex("group-title=\"([^\"]*)\"")
-private val logoAttr = Regex("tvg-logo=\"([^\"]*)\"")
-private val imdbAttr = Regex("imdb-id=\"(tt\\d+)\"")
+private val yearMark = Regex("[(\\[](?:19|20)\\d\\d[)\\]]")
+private val prefixes = setOf("TR", "EN", "DE", "FR", "NL", "AR", "US", "UK", "4K")
+private fun attribute(line: String, key: String): String? {
+    val at = line.indexOf(key)
+    if (at < 0) return null
+    val from = at + key.length
+    val to = line.indexOf('"', from)
+    return if (to < 0) null else line.substring(from, to).ifBlank { null }
+}
+
+private fun mayHaveImdb(line: String): Boolean {
+    var i = line.indexOf("tt")
+    while (i >= 0) {
+        if (i + 2 < line.length && line[i + 2].isDigit()) return true
+        i = line.indexOf("tt", i + 1)
+    }
+    return false
+}
+
 private val imdbInUrl = Regex("(?<![A-Za-z0-9])tt\\d{7,9}(?![A-Za-z0-9])")
 
 // "TR: Düşler Ülkesi (2019) Dublaj | IMDb ⭐7.0" -> "Düşler Ülkesi (2019)" ve 7.0
 private fun filmName(raw: String): Pair<String, Double> {
     val scored = raw.contains('⭐') || raw.contains('★') || raw.contains("imdb", true)
-    val score = if (!scored) 0.0 else scoreText.find(raw)?.let { scoreNumber.find(it.value)?.value }
+    val found = if (scored) scoreText.find(raw) else null
+    val score = found?.let { scoreNumber.find(it.value)?.value }
         ?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it <= 10 } ?: 0.0
-    var t = if (scored) raw.replace(scoreText, "") else raw
-    if (t.any { it == ':' || it == '|' || it == '-' }) t = t.replace(prefixText, "")
-    val m = if (t.any { it == '(' || it == '[' }) yearText.find(t) else null
-    val name = m?.let { "${it.groupValues[1]} (${it.groupValues[2]})" } ?: t.trim(' ', '|', '-')
+    var t = if (found != null) raw.removeRange(found.range) else raw
+    if (t.trimStart().take(2).uppercase(java.util.Locale.ROOT) in prefixes) t = t.replace(prefixText, "")
+    val year = if (t.indexOf('(') >= 0 || t.indexOf('[') >= 0) yearMark.find(t) else null
+    val head = year?.let { t.substring(0, it.range.first).trimEnd(' ', '\t', '|', '-') }.orEmpty()
+    val name = if (year != null && head != "") "$head (${year.value.substring(1, 5)})" else t.trim(' ', '|', '-')
     return name.ifBlank { raw } to score
 }
 
@@ -363,13 +388,21 @@ class MainActivity : Activity() {
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
             thread {
+                val began = SystemClock.uptimeMillis()
                 val found = runCatching { load(File(filesDir, listFile(id))) }.getOrDefault(listOf())
                 runCatching { readMeta() }
+                val listTime = SystemClock.uptimeMillis() - began
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
+                    val drawing = SystemClock.uptimeMillis()
                     render()
+                    // GEÇİCİ: açılışta sürenin nerede geçtiğini gösterir.
+                    val ended = SystemClock.uptimeMillis()
+                    Toast.makeText(this, "SÜRE toplam ${ended - android.os.Process.getStartUptimeMillis()} ms | liste $listTime ms (" +
+                        (if (fromCache) "kayıttan" else "çözümlendi") + ") | ekran ${ended - drawing} ms | ${found.size} içerik",
+                        Toast.LENGTH_LONG).show()
                     (splash.parent as ViewGroup).removeView(splash)
                     window.statusBarColor = statusColor
                     window.navigationBarColor = navColor
@@ -2295,7 +2328,7 @@ class MainActivity : Activity() {
         val g = c.group.uppercase()
         return when {
             c.url.contains("/live/") || g.contains("CANLI") -> 3
-            c.url.contains("/series/") || c.url.startsWith("series:") ||
+            c.url.contains("/series/") || c.url.startsWith("series:") || hasSeasonCode(c.name) &&
                 episodeName.containsMatchIn(c.name) -> 2
             else -> 1
         }
@@ -3259,7 +3292,9 @@ class MainActivity : Activity() {
     private fun apply(text: String, notify: Boolean = true, keep: Boolean = false) {
         val found = parse(text)
         require(found.isNotEmpty())
-        File(filesDir, listFile()).writeText(text)
+        val file = File(filesDir, listFile())
+        file.writeText(text)
+        writeCache(file, found)
         runOnUiThread {
             all = found
             if (!keep) { group = null; eps = null }
@@ -3269,24 +3304,36 @@ class MainActivity : Activity() {
         }
     }
 
-    // Çözümlenmiş liste saklanır; liste veya uygulama değişmedikçe açılışta yeniden çözümlenmez.
+    // Çözümlenmiş liste saklanır; liste veya çözümleme kuralları değişmedikçe açılışta yeniden çözümlenmez.
+    @Volatile private var fromCache = false
+
+    private fun cacheOf(file: File) = File(cacheDir, file.name + ".bin")
+
+    // Sondaki sayı, çözümleme kuralları değiştiğinde artırılır.
+    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-1"
+
     private fun load(file: File): List<Ch> {
-        val cache = File(cacheDir, file.name + ".bin")
-        val stamp = "${file.length()}:${file.lastModified()}:" +
-            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        fromCache = true
         runCatching {
-            java.io.DataInputStream(cache.inputStream().buffered(1 shl 16)).use { d ->
-                check(d.readUTF() == stamp)
+            java.io.DataInputStream(cacheOf(file).inputStream().buffered(1 shl 16)).use { d ->
+                check(d.readUTF() == stampOf(file))
                 fun opt() = d.readUTF().ifEmpty { null }
                 return List(d.readInt()) {
                     Ch(d.readUTF(), d.readUTF(), d.readUTF(), opt(), opt(), opt(), opt(), d.readDouble())
                 }
             }
         }
+        fromCache = false
         val found = parse(file.readText())
+        writeCache(file, found)
+        return found
+    }
+
+    private fun writeCache(file: File, found: List<Ch>) {
+        val cache = cacheOf(file)
         runCatching {
             java.io.DataOutputStream(cache.outputStream().buffered(1 shl 16)).use { d ->
-                d.writeUTF(stamp)
+                d.writeUTF(stampOf(file))
                 d.writeInt(found.size)
                 for (c in found) {
                     for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) d.writeUTF(v ?: "")
@@ -3294,7 +3341,6 @@ class MainActivity : Activity() {
                 }
             }
         }.onFailure { cache.delete() }
-        return found
     }
 
     private fun parse(text: String): List<Ch> {
@@ -3308,9 +3354,10 @@ class MainActivity : Activity() {
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
-                grp = groupAttr.find(line)?.groupValues?.get(1)?.ifBlank { null } ?: "GENEL"
-                logo = logoAttr.find(line)?.groupValues?.get(1)?.ifBlank { null }
-                imdb = if (line.contains("imdb-id")) imdbAttr.find(line)?.groupValues?.get(1) else null
+                grp = attribute(line, "group-title=\"") ?: "GENEL"
+                logo = attribute(line, "tvg-logo=\"")
+                imdb = attribute(line, "imdb-id=\"")
+                    ?.takeIf { it.length > 2 && it.startsWith("tt") && it.drop(2).all(Char::isDigit) }
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
@@ -3318,7 +3365,7 @@ class MainActivity : Activity() {
                 ref = line.substringAfter('=')
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
                 // Satırda imdb-id yoksa adresin içindeki kod kullanılır.
-                if (imdb == null && line.contains("tt")) imdb = imdbInUrl.find(line)?.value
+                if (imdb == null && mayHaveImdb(line)) imdb = imdbInUrl.find(line)?.value
                 var entry = Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb)
                 // Yalnız filmlerin adı sadeleştirilir; canlı yayın ve bölümler olduğu gibi kalır.
                 if (kind(entry) == 1) {
