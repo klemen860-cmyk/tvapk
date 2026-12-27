@@ -113,6 +113,40 @@ private fun filmName(raw: String): Pair<String, Double> {
     return name.ifBlank { raw } to score
 }
 
+// Hazır liste kaydı. writeUTF 64 KB üstü metinde hata verir (ör. gömülü resimli logo), bu yüzden uzunluk + bayt yazılır.
+private fun writeList(to: File, stamp: String, list: List<Ch>) {
+    val part = File(to.path + ".part")
+    java.io.DataOutputStream(part.outputStream().buffered(1 shl 16)).use { d ->
+        fun put(s: String?) {
+            val bytes = (s ?: "").toByteArray()
+            d.writeInt(bytes.size)
+            d.write(bytes)
+        }
+        put(stamp)
+        d.writeInt(list.size)
+        for (c in list) {
+            for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) put(v)
+            d.writeDouble(c.rating)
+        }
+    }
+    to.delete()
+    check(part.renameTo(to))
+}
+
+private fun readList(from: File, stamp: String): List<Ch> =
+    java.io.DataInputStream(from.inputStream().buffered(1 shl 16)).use { d ->
+        var buffer = ByteArray(1024)
+        fun text(): String {
+            val n = d.readInt()
+            if (n > buffer.size) buffer = ByteArray(n)
+            d.readFully(buffer, 0, n)
+            return String(buffer, 0, n)
+        }
+        fun opt() = text().ifEmpty { null }
+        check(text() == stamp)
+        List(d.readInt()) { Ch(text(), text(), text(), opt(), opt(), opt(), opt(), d.readDouble()) }
+    }
+
 // "TR: Film Adı (2024) 1080p Dublaj" gibi adlardan TMDb'de denenecek (ad, yıl) çiftleri.
 private val noise = Regex("(?<![\\p{L}\\d])(4K|UHD|FHD|HD|SD|2160p|1080p|720p|480p|WEB-?DL|WEBRip|BluRay|HDRip|x26[45]|HEVC|" +
     "T[üÜ]rk[çÇ]e|Dublaj|Altyaz[ıi]l?[ıi]?|TR)(?![\\p{L}\\d])", RegexOption.IGNORE_CASE)
@@ -401,7 +435,7 @@ class MainActivity : Activity() {
                     // GEÇİCİ: açılışta sürenin nerede geçtiğini gösterir.
                     val ended = SystemClock.uptimeMillis()
                     Toast.makeText(this, "SÜRE toplam ${ended - android.os.Process.getStartUptimeMillis()} ms | liste $listTime ms (" +
-                        (if (fromCache) "kayıttan" else "çözümlendi") + ") | ekran ${ended - drawing} ms | ${found.size} içerik",
+                        (if (fromCache) "kayıttan" else "çözümlendi") + ") | ekran ${ended - drawing} ms | ${found.size} içerik$cacheNote",
                         Toast.LENGTH_LONG).show()
                     (splash.parent as ViewGroup).removeView(splash)
                     window.statusBarColor = statusColor
@@ -3306,23 +3340,19 @@ class MainActivity : Activity() {
 
     // Çözümlenmiş liste saklanır; liste veya çözümleme kuralları değişmedikçe açılışta yeniden çözümlenmez.
     @Volatile private var fromCache = false
+    @Volatile private var cacheNote = ""        // GEÇİCİ: kayıt okunamaz / yazılamazsa nedeni
 
-    private fun cacheOf(file: File) = File(cacheDir, file.name + ".bin")
+    // cacheDir değil filesDir: TV'de yer azalınca Android önbelleği kendiliğinden siler.
+    private fun cacheOf(file: File) = File(filesDir, file.name + ".bin")
 
-    // Sondaki sayı, çözümleme kuralları değiştiğinde artırılır.
-    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-1"
+    // Sondaki sayı, kayıt biçimi veya çözümleme kuralları değiştiğinde artırılır.
+    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-2"
 
     private fun load(file: File): List<Ch> {
+        cacheNote = ""
         fromCache = true
-        runCatching {
-            java.io.DataInputStream(cacheOf(file).inputStream().buffered(1 shl 16)).use { d ->
-                check(d.readUTF() == stampOf(file))
-                fun opt() = d.readUTF().ifEmpty { null }
-                return List(d.readInt()) {
-                    Ch(d.readUTF(), d.readUTF(), d.readUTF(), opt(), opt(), opt(), opt(), d.readDouble())
-                }
-            }
-        }
+        runCatching { return readList(cacheOf(file), stampOf(file)) }
+            .onFailure { cacheNote = " | okuma: ${it.javaClass.simpleName}" }
         fromCache = false
         val found = parse(file.readText())
         writeCache(file, found)
@@ -3331,16 +3361,10 @@ class MainActivity : Activity() {
 
     private fun writeCache(file: File, found: List<Ch>) {
         val cache = cacheOf(file)
-        runCatching {
-            java.io.DataOutputStream(cache.outputStream().buffered(1 shl 16)).use { d ->
-                d.writeUTF(stampOf(file))
-                d.writeInt(found.size)
-                for (c in found) {
-                    for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) d.writeUTF(v ?: "")
-                    d.writeDouble(c.rating)
-                }
-            }
-        }.onFailure { cache.delete() }
+        runCatching { writeList(cache, stampOf(file), found) }.onFailure {
+            cache.delete()
+            cacheNote += " | yazma: ${it.javaClass.simpleName} ${it.message.orEmpty().take(60)}"
+        }
     }
 
     private fun parse(text: String): List<Ch> {
