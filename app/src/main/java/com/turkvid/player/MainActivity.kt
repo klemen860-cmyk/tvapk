@@ -3251,7 +3251,10 @@ class MainActivity : Activity() {
             full && !tv -> if (resources.configuration.smallestScreenWidthDp >= 600) closePlayer()
                 else fullscreen(false)
             view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
-            else -> super.onBackPressed()
+            else -> AlertDialog.Builder(this).setMessage("Uygulamadan çıkılsın mı?")
+                .setPositiveButton("Evet") { _, _ -> finish() }
+                .setNegativeButton("Hayır", null)
+                .show().let { }
         }
     }
 
