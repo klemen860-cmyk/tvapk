@@ -848,7 +848,39 @@ class MainActivity : Activity() {
             if (on) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
     }
 
+    // Detay sayfasında yön tuşları: sıradaki düğme / bölüm seçilir, seçilecek yoksa sayfa kayar.
+    private fun detailKey(box: FrameLayout, direction: Int) {
+        val scroll = box.findViewWithTag<View>("scroll") as? ScrollView ?: return
+        val back = box.findViewWithTag<View>("back")
+        val main = box.findViewWithTag<View>("main")
+        val now = box.findFocus()?.takeIf { it !== box && it !== scroll }
+        val forward = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT
+        if (now == null) { main?.requestFocus(); return }
+        if (now === back) { if (forward) main?.requestFocus(); return }
+        val next = android.view.FocusFinder.getInstance().findNextFocus(scroll, now, direction)
+        when {
+            next != null -> next.requestFocus()
+            direction == View.FOCUS_DOWN -> scroll.smoothScrollBy(0, dp(160))
+            direction == View.FOCUS_UP -> { scroll.smoothScrollTo(0, 0); back?.requestFocus() }
+            direction == View.FOCUS_LEFT -> back?.requestFocus()
+        }
+    }
+
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val page = detailBox
+        if (page != null && page.visibility == View.VISIBLE && sheet == null) {
+            val direction = when (e.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+                KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+                KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
+                KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+                else -> 0
+            }
+            if (direction != 0) {
+                if (e.action == KeyEvent.ACTION_DOWN) detailKey(page, direction)
+                return true
+            }
+        }
         if (view.visibility != View.VISIBLE || sheet != null) {
             if (e.keyCode == KeyEvent.KEYCODE_MENU && dots.visibility == View.VISIBLE &&
                 detailBox?.visibility != View.VISIBLE) {
@@ -1260,6 +1292,8 @@ class MainActivity : Activity() {
         val box = FrameLayout(this)
         box.setBackgroundColor(0xFF1B1E26.toInt())
         box.isClickable = true                 // alttaki listeye dokunulmasın
+        box.isFocusable = false                // kumanda seçimi arka katmanda takılmasın
+        box.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         addContentView(box, ViewGroup.LayoutParams(-1, -1))
         detailBox = box
         showDetail(true)
