@@ -375,6 +375,7 @@ class MainActivity : Activity() {
                     window.navigationBarColor = navColor
                     focusGrid(0)
                     refreshMeta()
+                    checkUpdate(false)
                     val saved = File(filesDir, listFile())
                     if (saved.exists() && System.currentTimeMillis() - saved.lastModified() > 24 * 60 * 60 * 1000L) updateList(false)
                 }
@@ -2071,12 +2072,90 @@ class MainActivity : Activity() {
         return if (text.contains("#EXTINF")) text else fromApi()
     }
 
+    // ---- Uygulama güncellemesi (GitHub Releases) ----
+    private var downloading = false
+
+    private fun checkUpdate(manual: Boolean) {
+        val repo = getString(R.string.repo)
+        if (repo == "") return
+        val current = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        thread {
+            val found = runCatching {
+                val j = JSONObject(get("https://api.github.com/repos/$repo/releases/latest", 10000, 15000))
+                val number = j.getString("tag_name").removePrefix("v").toInt()
+                val assets = j.getJSONArray("assets")
+                val url = (0 until assets.length()).map { assets.getJSONObject(it) }
+                    .first { it.getString("name") == "beyiptv.apk" }.getString("browser_download_url")
+                number to url
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                val mine = current.substringAfterLast('.').toIntOrNull() ?: 0
+                if (found == null) { if (manual) toast("Güncelleme denetlenemedi") }
+                else if (found.first <= mine) { if (manual) toast("Uygulama güncel ($current)") }
+                else AlertDialog.Builder(this).setMessage("Yeni sürüm 2.9.${found.first} hazır. Güncellensin mi?")
+                    .setPositiveButton("Güncelle") { _, _ -> downloadUpdate(found.second) }
+                    .setNegativeButton("Sonra", null).show()
+            }
+        }
+    }
+
+    private fun downloadUpdate(url: String) {
+        if (downloading) return
+        downloading = true
+        val progress = AlertDialog.Builder(this).setMessage("İndiriliyor...").setCancelable(false).show()
+        thread {
+            val ok = runCatching {
+                val dir = File(cacheDir, "update").apply { mkdirs() }
+                val part = File(dir, "beyiptv.part")
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.setRequestProperty("User-Agent", UA)
+                c.connectTimeout = 15000
+                c.readTimeout = 30000
+                check(c.responseCode == 200)
+                val total = c.contentLength.toLong()
+                var done = 0L
+                var shown = -1
+                c.inputStream.use { input -> part.outputStream().use { out ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        done += n
+                        val percent = if (total > 0) (done * 100 / total).toInt() else 0
+                        if (percent != shown) {
+                            shown = percent
+                            runOnUiThread { progress.setMessage("İndiriliyor... %$percent") }
+                        }
+                    }
+                } }
+                check(total <= 0 || done == total)
+                val apk = File(dir, "beyiptv.apk")
+                apk.delete()
+                check(part.renameTo(apk))
+            }.isSuccess
+            runOnUiThread {
+                downloading = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                progress.dismiss()
+                if (!ok) toast("İndirilemedi: bağlantıyı kontrol et")
+                else runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(Uri.parse("content://$packageName.apk/beyiptv.apk"),
+                            "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                }.onFailure { toast("Kurulum ekranı açılamadı") }
+            }
+        }
+    }
+
     private fun settings() {
         val names = arrayOf("M3U linki ekle", "Xtream girişi ekle", "M3U dosyası / video aç", "Açık / koyu tema",
-            "TMDb API anahtarı", "Listelerim")
+            "TMDb API anahtarı", "Listelerim", "Güncellemeyi denetle")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
             when (i) { 0 -> addProfile(false); 1 -> addProfile(true); 2 -> pickFile(); 3 -> toggleTheme()
-                4 -> askTmdb(); else -> showProfiles() }
+                4 -> askTmdb(); 5 -> showProfiles(); else -> checkUpdate(true) }
         }.show()
     }
 

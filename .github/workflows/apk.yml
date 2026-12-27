@@ -1,5 +1,7 @@
 name: APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,3 +24,11 @@ jobs:
       # archive: false -> APK zip'e konmadan, doğrudan iner.
       - uses: actions/upload-artifact@v7
         with: { path: beyiptv.apk, archive: false }
+      # Uygulamanın kendini güncellemesi için APK, Releases sayfasına da konur.
+      - name: Sürümü yayınla
+        if: github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$GITHUB_RUN_NUMBER" beyiptv.apk --title "2.9.$GITHUB_RUN_NUMBER" --notes "" --latest \
+            || gh release upload "v$GITHUB_RUN_NUMBER" beyiptv.apk --clobber
