@@ -1960,13 +1960,19 @@ class MainActivity : Activity() {
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         frame.setAspectRatio(when (mode) { 4 -> 4f / 3; 5 -> 16f / 9; 6 -> 21f / 9; else -> real })
+        val subtitles = view.subtitleView
         // Otomatik: yalnız videoya gömülü üst / alt bant ekran dışına taşar; resim kırpılmaz, oran bozulmaz.
         if (mode == 7 && bars > 0f && view.width > 0 && view.height > 0) {
             val high = minOf(view.height / (1 - 2 * bars), view.width / real)
             frame.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
             frame.layoutParams = FrameLayout.LayoutParams(Math.round(high * real), Math.round(high), Gravity.CENTER)
+            // Altyazı alanı görünen resme sınırlanır; taşan siyah bantta kalmaz.
+            val area = if (subtitles?.parent === frame) high else view.height.toFloat()
+            val edge = maxOf(0, Math.round((area - high * (1 - 2 * bars)) / 2))
+            subtitles?.setPadding(0, edge, 0, edge)
             return
         }
+        subtitles?.setPadding(0, 0, 0, 0)
         val small = mode == 3 && v.width in 1..view.width && v.height in 1..view.height
         frame.layoutParams = FrameLayout.LayoutParams(if (small) v.width else -1, if (small) v.height else -1, Gravity.CENTER)
     }
