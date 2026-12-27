@@ -425,11 +425,16 @@ class MainActivity : Activity() {
             window.navigationBarColor = 0xFF111217.toInt()
             addContentView(splash, ViewGroup.LayoutParams(-1, -1))
             val id = active
+            starting = true
+            val opened = SystemClock.elapsedRealtime()
             thread {
                 val found = runCatching { load(File(filesDir, listFile(id))) }.getOrDefault(listOf())
                 runCatching { readMeta() }
+                // Açılış logosu en az 3 sn görünür.
+                Thread.sleep(maxOf(0L, 3000L - (SystemClock.elapsedRealtime() - opened)))
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
+                    starting = false
                     loadingList = false
                     if (all.isEmpty() && id == active) all = found
                     render()
@@ -1006,7 +1011,11 @@ class MainActivity : Activity() {
         }
     }
 
+    private var starting = false
+
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        // Logo ekrandayken kumanda tuşları alttaki menüye geçmez.
+        if (starting && e.keyCode != KeyEvent.KEYCODE_BACK) return true
         val page = detailBox
         if (page != null && page.visibility == View.VISIBLE && sheet == null) {
             val direction = when (e.keyCode) {
