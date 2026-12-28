@@ -468,9 +468,8 @@ class MainActivity : Activity() {
     private lateinit var thumb: ImageView
     private lateinit var videoName: TextView
     private lateinit var videoGroup: TextView
-    private lateinit var remaining: TextView
     private lateinit var position: TextView
-    private lateinit var total: TextView
+    private lateinit var quality: TextView
     private lateinit var seek: SeekBar
     private lateinit var playSmall: ImageView
     private lateinit var playBig: ImageView
@@ -682,7 +681,7 @@ class MainActivity : Activity() {
 
         infoRow = LinearLayout(this)
         infoRow.gravity = Gravity.CENTER_VERTICAL
-        infoRow.setPadding(dp(66), 0, dp(80), 0)     // yazı ilerleme çubuğunun başında
+        infoRow.setPadding(dp(16), 0, dp(16), 0)     // yazı ilerleme çubuğunun başında
         thumb = ImageView(this)
         thumb.scaleType = ImageView.ScaleType.FIT_CENTER
         infoRow.addView(thumb, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(8) })
@@ -696,14 +695,14 @@ class MainActivity : Activity() {
         videoGroup.setSingleLine()
         names.addView(videoName)
         infoRow.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
-        remaining = time()
         bar.addView(infoRow)
 
         val line = LinearLayout(this)
         line.gravity = Gravity.CENTER_VERTICAL
-        position = time()
-        total = time()
-        total.gravity = Gravity.END
+        position = label("", 14f, 0xFFFFFFFF.toInt())      // "13:50 / 46:18"
+        position.setSingleLine()
+        position.setShadowLayer(6f, 0f, 0f, 0xFF000000.toInt())
+        position.setPadding(dp(4), 0, 0, 0)
         seek = SeekBar(this)
         seek.max = 1000
         seek.progressTintList = ColorStateList.valueOf(yellow)
@@ -711,7 +710,7 @@ class MainActivity : Activity() {
         seek.progressBackgroundTintList = ColorStateList.valueOf(0xFF8E8E96.toInt())
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, value: Int, user: Boolean) {
-                if (user && player.duration > 0) position.text = clock(player.duration * value / 1000)
+                if (user && player.duration > 0) position.text = timeText(player.duration * value / 1000, player.duration)
             }
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
             override fun onStopTrackingTouch(s: SeekBar) {
@@ -726,9 +725,7 @@ class MainActivity : Activity() {
             if (step != 0 && e.action == KeyEvent.ACTION_DOWN) jump(step)
             step != 0
         }
-        line.addView(position, LinearLayout.LayoutParams(dp(58), -2))
         line.addView(seek, LinearLayout.LayoutParams(0, dp(36), 1f))
-        line.addView(total, LinearLayout.LayoutParams(dp(58), -2))
         bar.addView(line)
 
         val buttons = LinearLayout(this)
@@ -736,18 +733,24 @@ class MainActivity : Activity() {
         fun add(v: View) = buttons.addView(v, LinearLayout.LayoutParams(dp(44), dp(44)))
         playSmall = button(R.drawable.ic_play) { playPause() }
         add(playSmall)
+        buttons.addView(position, LinearLayout.LayoutParams(-2, -2))
         buttons.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        add(button(R.drawable.ic_info) {
-            if (full) openSheet()
-            else { showInfo = details.visibility != View.VISIBLE; render() }
-        })
         heart = button(R.drawable.ic_heart) { toggleFav() }
         add(heart)
-        add(button(R.drawable.ic_cc) { chooseSubtitle() })
-        audioButton = button(R.drawable.ic_note) { if (audioTracks().isNotEmpty()) chooseAudio() }
+        audioButton = button(R.drawable.ic_headset) { if (audioTracks().isNotEmpty()) chooseAudio() }
         audioButton.alpha = 0.4f
         add(audioButton)
-        add(button(R.drawable.ic_clap) { videoMenu() })
+        add(button(R.drawable.ic_cc) { chooseSubtitle() })
+        // Dişli: görüntü kalitesi ve hız; üstündeki sarı etiket seçili kaliteyi gösterir.
+        val gearBox = FrameLayout(this)
+        gearBox.addView(button(R.drawable.ic_settings_solid) { videoMenu() }, FrameLayout.LayoutParams(-1, -1))
+        quality = label("Otomatik", 9f, 0xFF000000.toInt())
+        quality.setTypeface(null, 1)
+        quality.setSingleLine()
+        quality.setPadding(dp(4), 0, dp(4), 0)
+        quality.background = shape(0xFFFFC107.toInt(), 7)
+        gearBox.addView(quality, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        add(gearBox)
         fullButton = button(R.drawable.ic_full) { fullscreen(!full) }
         add(fullButton)
         bar.addView(buttons)
@@ -821,6 +824,11 @@ class MainActivity : Activity() {
             setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(112) else 0)
         }
         fullButton.setImageResource(if (full) R.drawable.ic_full_exit else R.drawable.ic_full)
+        // Dikey ekranda süre yazısı sığsın diye düğmeler biraz daralır.
+        val buttons = playSmall.parent as LinearLayout
+        for (i in 0 until buttons.childCount) buttons.getChildAt(i).let {
+            if (it !== position && it.layoutParams.height > 1) it.layoutParams.width = dp(if (full) 48 else 36)
+        }
         if (tv) fullButton.visibility = View.GONE
         bar.requestLayout()
     }
@@ -828,6 +836,23 @@ class MainActivity : Activity() {
     private fun clock(ms: Long): String {
         val s = maxOf(0L, ms) / 1000
         return String.format("%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    }
+
+    // Bir saatten kısa videoda "13:50", uzunsa "1:13:50".
+    private fun shortClock(ms: Long): String {
+        val t = maxOf(0L, ms) / 1000
+        return if (t >= 3600) String.format("%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+            else String.format("%02d:%02d", t / 60, t % 60)
+    }
+
+    private fun timeText(at: Long, length: Long) = shortClock(at) + "  /  " + shortClock(length)
+
+    private fun updateQuality() {
+        val shown = player.currentTracks.groups.map { it.mediaTrackGroup }
+        val pick = player.trackSelectionParameters.overrides.values
+            .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.mediaTrackGroup in shown }
+        val h = pick?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).height } ?: 0
+        quality.text = if (h > 0) "${h}p" else "Otomatik"
     }
 
     private fun updateControls() {
@@ -840,11 +865,10 @@ class MainActivity : Activity() {
         val known = length > 0 && !player.isCurrentMediaItemLive
         seek.isEnabled = known
         if (!dragging) {
-            position.text = clock(player.currentPosition)
+            position.text = if (known) timeText(player.currentPosition, length) else "CANLI"
             seek.progress = if (known) (player.currentPosition * 1000 / length).toInt() else 0
         }
-        total.text = if (known) clock(length) else "CANLI"
-        remaining.text = if (known) clock(length - player.currentPosition) else ""
+        updateQuality()
         val c = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId } ?: return
         // Dizide "Ad S01E01", film ve kanalda puan yazısı olmadan ad.
         val ep = episodeOf(c.name)
