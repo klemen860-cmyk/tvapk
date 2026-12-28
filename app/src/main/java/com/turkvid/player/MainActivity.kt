@@ -1269,7 +1269,7 @@ class MainActivity : Activity() {
                     for (keys in missing) value(found, keys[0]).let { if (it != "") j.put(keys[0], it) }
                     j.put("poster", value(found, "poster"))
                     j.put("tmdb_id", value(found, "tmdb_id"))
-                    publish("Eksik bilgiler TMDb'den tamamlandı. Bu ürün TMDB API'sini kullanır ancak TMDB tarafından onaylanmamıştır.")
+                    publish("")
                 }
             }.onFailure {
                 publish(if (it is SecurityException) "TMDb API anahtarı geçersiz" else "TMDb'ye bağlanılamadı")
