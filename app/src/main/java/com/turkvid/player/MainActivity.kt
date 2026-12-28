@@ -2239,10 +2239,12 @@ class MainActivity : Activity() {
         updating = true
         if (manual) toast("Liste güncelleniyor...")
         thread {
-            val ok = runCatching { apply(if (source == "m3u") get(m3u) else xtreamText(), manual, true) }.isSuccess
+            val error = runCatching { apply(if (source == "m3u") get(m3u) else xtreamText(), manual, true) }.exceptionOrNull()
             runOnUiThread {
                 updating = false
-                if (!ok && manual) toast("Güncellenemedi: bağlantıyı kontrol et")
+                // Xtream adresinde şifre bulunduğu için hata metni yalnız M3U'da gösterilir.
+                if (error != null && manual) toast("Güncellenemedi: " +
+                    (error.message?.takeIf { source == "m3u" } ?: "bağlantıyı kontrol et"))
             }
         }
     }
@@ -3435,17 +3437,43 @@ class MainActivity : Activity() {
         }
     }
 
+    // Kısaltılmış linkler (tinyurl vb.) için yönlendirmeler elle izlenir:
+    // Android http -> https geçişini kendiliğinden izlemez.
     private fun get(url: String, connect: Int = 30000, read: Int = 180000): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", UA)
-        c.connectTimeout = connect
-        c.readTimeout = read
-        return c.inputStream.bufferedReader().use { it.readText() }
+        var address = url.trim()
+        if (!address.contains("://")) address = "http://$address"
+        repeat(10) {
+            address = driveDirect(address)
+            val c = URL(address).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", UA)
+            c.connectTimeout = connect
+            c.readTimeout = read
+            val code = c.responseCode
+            if (code !in listOf(301, 302, 303, 307, 308))
+                return c.inputStream.bufferedReader().use { it.readText() }
+            val next = c.getHeaderField("Location") ?: throw java.io.IOException("Yönlendirme adresi yok")
+            c.disconnect()
+            address = URL(URL(address), next).toString()
+        }
+        throw java.io.IOException("Çok fazla yönlendirme")
+    }
+
+    // Google Drive paylaşım adresi, uyarı sayfası çıkmadan doğrudan indirme adresine çevrilir.
+    private fun driveDirect(url: String): String {
+        val u = Uri.parse(url)
+        if (u.host != "drive.google.com") return url
+        val id = Regex("/file/d/([^/?#]+)").find(url)?.groupValues?.get(1)
+            ?: u.getQueryParameter("id") ?: return url
+        val key = u.getQueryParameter("resourcekey")?.let { "&resourcekey=" + Uri.encode(it) } ?: ""
+        return "https://drive.usercontent.google.com/download?id=${Uri.encode(id)}&export=download&confirm=t$key"
     }
 
     private fun apply(text: String, notify: Boolean = true, keep: Boolean = false) {
+        // Liste yerine web sayfası gelirse (giriş / hata sayfası) kaydedilmez.
+        require(!text.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("<")) { "Liste yerine web sayfası geldi" }
         val found = parse(text)
-        require(found.isNotEmpty())
+        require(found.isNotEmpty()) { "Listede kanal yok" }
         val file = File(filesDir, listFile())
         file.writeText(text)
         writeCache(file, found)
