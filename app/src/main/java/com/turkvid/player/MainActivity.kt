@@ -370,7 +370,7 @@ class MainActivity : Activity() {
         backdrop.setImageResource(R.drawable.backdrop)
         backdrop.scaleType = ImageView.ScaleType.CENTER_CROP
         backdrop.alpha = 0.18f          // soluk: büyüt = daha belirgin
-        stage.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        if (!tv) stage.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         stage.addView(body, FrameLayout.LayoutParams(-1, -1))
         picker = ScrollView(this)
         picker.visibility = View.GONE
@@ -402,7 +402,15 @@ class MainActivity : Activity() {
         details.visibility = View.GONE
         body.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        if (tv) {
+            // TV'de resim tüm ekranı kaplar; yalnızca içerik kenarlardan içeride kalır.
+            val screen = FrameLayout(this)
+            screen.setBackgroundColor(bg)
+            screen.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+            root.setBackgroundColor(0)
+            screen.addView(root, FrameLayout.LayoutParams(-1, -1))
+            setContentView(screen)
+        } else setContentView(root)
         overscan(false)
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
@@ -2462,6 +2470,9 @@ class MainActivity : Activity() {
 
     private fun render() {
         backdrop.visibility = if (atHome) View.VISIBLE else View.GONE
+        // Telefon ve tablette kategori kutuları ekran kenarına yapışmaz.
+        val side = if (!tv && atHome) dp(12) else 0
+        grid.setPadding(side, 0, side, 0)
         val q = search.text.toString().trim().lowercase()
         val items = itemsOf(tab)
         val fav = set(favName)
@@ -3520,7 +3531,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun setFull(on: Boolean) {
         full = on
-        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else bg)
+        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else if (tv) 0 else bg)
         window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
         view.post { applyScale() }
         overscan(on)
