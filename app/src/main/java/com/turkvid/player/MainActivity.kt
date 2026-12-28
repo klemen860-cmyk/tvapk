@@ -977,10 +977,10 @@ class MainActivity : Activity() {
     }
 
     // Kumandayla seçili olan öğe kırmızı çerçeveyle gösterilir.
-    private fun ring() = StateListDrawable().apply {
+    private fun ring(radius: Int = 8) = StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_focused), android.graphics.drawable.GradientDrawable().apply {
             setColor(0x22FFFFFF)
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = dp(radius).toFloat()
             setStroke(dp(3), 0xFFFF5260.toInt())
         })
         addState(intArrayOf(), ColorDrawable(0))
@@ -2096,9 +2096,9 @@ class MainActivity : Activity() {
 
     private var redrawing = false
 
-    private fun pressable(color: Int) = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(0xFF9E1B2B.toInt()))
-        addState(intArrayOf(), ColorDrawable(color))
+    private fun pressable(color: Int, radius: Int = 0) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), shape(0xFF9E1B2B.toInt(), radius))
+        addState(intArrayOf(), shape(color, radius))
         setExitFadeDuration(250)
     }
 
@@ -2315,11 +2315,13 @@ class MainActivity : Activity() {
         }.show()
     }
 
+    private val GROUP_RADIUS = 18   // grup kutularının köşe yuvarlaklığı (dp)
+
     // Kategori kutusu, kanal/bölüm satırı veya afiş.
     private fun cell(c: Ch): View {
         val on = c.url != "" && c.url == player.currentMediaItem?.mediaId
         val box = LinearLayout(this)
-        box.background = pressable(if (atHome) card and 0x00FFFFFF or 0xB0000000.toInt() else card)     // resim kutulardan da seçilsin
+        box.background = pressable(if (atHome) card and 0x00FFFFFF or 0xB0000000.toInt() else card, if (c.url == "") GROUP_RADIUS else 0)     // resim kutulardan da seçilsin
         box.gravity = Gravity.CENTER_VERTICAL
         box.setPadding(dp(12), dp(8), dp(12), dp(8))
         var height = 76
@@ -2478,6 +2480,7 @@ class MainActivity : Activity() {
         val fav = set(favName)
         val seasons = eps
         val home = group == null && q == ""
+        grid.selector = ring(if (home) GROUP_RADIUS else 8)      // kumanda çerçevesi kutuyla aynı ovallikte
         rows = when {
             seasons != null -> seasons.filter { it.name.lowercase().contains(q) }
             q != "" -> items.filter { it.name.lowercase().contains(q) }
