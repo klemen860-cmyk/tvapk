@@ -3553,8 +3553,15 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        window.decorView.systemUiVisibility = 0x1706
+        // Telefonda (video tam ekran değilken) alt çubuk hep görünür ve saydamdır.
+        if (phone && !full) {
+            window.navigationBarColor = 0x33000000
+            if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+            window.decorView.systemUiVisibility = 0x1704 or (if (light) 0x10 else 0)
+        } else window.decorView.systemUiVisibility = 0x1706
     }
+
+    private val phone get() = !tv && resources.configuration.smallestScreenWidthDp < 600
 
     // İletişim kutusu veya klavye kapanınca çubuklar yeniden gizlenir.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -3564,12 +3571,15 @@ class MainActivity : Activity() {
 
     // Yazılar ve düğmeler kameranın altında kalmaz; video tam ekranda boşluk bırakılmaz.
     private fun fit() {
-        if (tv || Build.VERSION.SDK_INT < 28) return
-        val cut = window.decorView.rootWindowInsets?.displayCutout
-        val l = cut?.safeInsetLeft ?: 0
+        if (tv) return
+        val insets = window.decorView.rootWindowInsets
+        val cut = if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout else null
+        // Telefonda yazılar ve kutular alt çubuğun altında kalmaz (yatayda çubuk yandadır).
+        val nav = if (phone && !full) insets else null
+        val l = maxOf(cut?.safeInsetLeft ?: 0, nav?.stableInsetLeft ?: 0)
         val t = cut?.safeInsetTop ?: 0
-        val r = cut?.safeInsetRight ?: 0
-        val b = cut?.safeInsetBottom ?: 0
+        val r = maxOf(cut?.safeInsetRight ?: 0, nav?.stableInsetRight ?: 0)
+        val b = maxOf(cut?.safeInsetBottom ?: 0, nav?.stableInsetBottom ?: 0)
         val root = panel.parent as View
         if (full) root.setPadding(0, 0, 0, 0) else root.setPadding(l, t, r, b)
         detailBox?.setPadding(l, t, r, b)
