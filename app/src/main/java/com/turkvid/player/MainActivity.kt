@@ -2523,12 +2523,11 @@ class MainActivity : Activity() {
         title.textSize = if (home && !page) 18f else 22f
         back.visibility = if (home && !page) View.GONE else View.VISIBLE
         tabs.visibility = if (home && !page) View.VISIBLE else View.GONE
-        selector.visibility = tabs.visibility
+        selector.visibility = View.GONE        // liste seçimi Ayarlar > Listelerim'de
         if (tabs.visibility != View.VISIBLE) {
             picker.visibility = View.GONE
             (grid.parent as ViewGroup).descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        if (selector.visibility == View.VISIBLE) fillSelector()
         find.visibility = if (page) View.GONE else View.VISIBLE
         gear.visibility = if (home && !page) View.VISIBLE else View.GONE
         dots.visibility = if (!page) View.VISIBLE else View.GONE
