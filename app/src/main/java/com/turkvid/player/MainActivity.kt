@@ -370,7 +370,6 @@ class MainActivity : Activity() {
         backdrop.setImageResource(R.drawable.backdrop)
         backdrop.scaleType = ImageView.ScaleType.CENTER_CROP
         backdrop.alpha = 0.18f          // soluk: büyüt = daha belirgin
-        if (!tv) stage.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         stage.addView(body, FrameLayout.LayoutParams(-1, -1))
         picker = ScrollView(this)
         picker.visibility = View.GONE
@@ -402,15 +401,15 @@ class MainActivity : Activity() {
         details.visibility = View.GONE
         body.addView(details, LinearLayout.LayoutParams(-1, 0, 1f))
         panel.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (tv) {
-            // TV'de resim tüm ekranı kaplar; yalnızca içerik kenarlardan içeride kalır.
-            val screen = FrameLayout(this)
-            screen.setBackgroundColor(bg)
-            screen.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
-            root.setBackgroundColor(0)
-            screen.addView(root, FrameLayout.LayoutParams(-1, -1))
-            setContentView(screen)
-        } else setContentView(root)
+        // Resim tüm ekranı (çentik tarafı dahil) kaplar; içerik kenarlardan içeride kalır.
+        val screen = FrameLayout(this)
+        screen.setBackgroundColor(bg)
+        screen.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        root.setBackgroundColor(0)
+        screen.addView(root, FrameLayout.LayoutParams(-1, -1))
+        screen.setOnApplyWindowInsetsListener { _, insets -> screen.post { fit() }; insets }
+        setContentView(screen)
+        immersive()
         overscan(false)
 
         // Tema değişiminde liste dosyadan tekrar okunmaz.
@@ -1455,6 +1454,7 @@ class MainActivity : Activity() {
         box.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         addContentView(box, ViewGroup.LayoutParams(-1, -1))
         detailBox = box
+        fit()
         showDetail(true)
         drawDetail()
         if (isShow(c)) loadEpisodes(c)
@@ -3531,24 +3531,48 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun setFull(on: Boolean) {
         full = on
-        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else if (tv) 0 else bg)
+        (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else 0)
         window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
         view.post { applyScale() }
         overscan(on)
         header.visibility = if (on) View.GONE else View.VISIBLE
         panel.visibility = if (on) View.GONE else View.VISIBLE
-        // Tam ekranda çentik / ön kamera şeridi de kullanılır.
-        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-        }
-        window.decorView.systemUiVisibility = if (on) 0x1706 else 0
+        immersive()
+        fit()
         view.layoutParams.height = if (on) -1 else
             minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 9 / 16
         view.requestLayout()
         layoutControls()
         if (!on) closeSheet()
         if (!on) setBrightness(-1f)     // telefonun kendi parlaklığı
+    }
+
+    // Her ekranda tam ekran: saat çubuğu ve gezinme tuşları gizli, çentik tarafı kullanılır.
+    @Suppress("DEPRECATION")
+    private fun immersive() {
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        window.decorView.systemUiVisibility = 0x1706
+    }
+
+    // İletişim kutusu veya klavye kapanınca çubuklar yeniden gizlenir.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) immersive()
+    }
+
+    // Yazılar ve düğmeler kameranın altında kalmaz; video tam ekranda boşluk bırakılmaz.
+    private fun fit() {
+        if (tv || Build.VERSION.SDK_INT < 28) return
+        val cut = window.decorView.rootWindowInsets?.displayCutout
+        val l = cut?.safeInsetLeft ?: 0
+        val t = cut?.safeInsetTop ?: 0
+        val r = cut?.safeInsetRight ?: 0
+        val b = cut?.safeInsetBottom ?: 0
+        val root = panel.parent as View
+        if (full) root.setPadding(0, 0, 0, 0) else root.setPadding(l, t, r, b)
+        detailBox?.setPadding(l, t, r, b)
     }
 
     // Bazı televizyonlar kenarları keser.
