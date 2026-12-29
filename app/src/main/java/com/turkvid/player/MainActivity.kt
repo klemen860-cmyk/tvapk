@@ -782,18 +782,21 @@ class MainActivity : Activity() {
         view.addView(touch, FrameLayout.LayoutParams(-1, -1))
         view.addView(controls, FrameLayout.LayoutParams(-1, -1))
         badge = LinearLayout(this)
-        badge.gravity = Gravity.CENTER_VERTICAL
-        badge.background = GradientDrawable().apply { setColor(0xCC222228.toInt()); cornerRadius = dp(8).toFloat() }
-        badge.setPadding(dp(14), dp(8), dp(14), dp(8))
+        // Arka plansız: logo üstte, kanal adı altında.
+        badge.orientation = LinearLayout.VERTICAL
+        badge.gravity = Gravity.CENTER_HORIZONTAL
         badge.visibility = View.GONE
         badgeName = label("", 18f, 0xFFFFFFFF.toInt())
         badgeName.setSingleLine()
         badgeName.ellipsize = TextUtils.TruncateAt.END
-        badgeName.maxWidth = dp(240)
+        badgeName.maxWidth = dp(200)
+        badgeName.gravity = Gravity.CENTER
+        badgeName.setPadding(dp(4), dp(4), dp(4), dp(4))
+        badgeName.setShadowLayer(8f, 0f, 2f, 0xFF000000.toInt())      // açık görüntüde de okunsun
         badgeLogo = ImageView(this)
         badgeLogo.scaleType = ImageView.ScaleType.FIT_CENTER
-        badge.addView(badgeName)
-        badge.addView(badgeLogo, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(10) })
+        badge.addView(badgeLogo, LinearLayout.LayoutParams(dp(64), dp(64)))
+        badge.addView(badgeName, LinearLayout.LayoutParams(-2, -2))
         view.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(20), dp(24), 0)
         })
