@@ -153,7 +153,7 @@ class Caster(
         }
         router.addCallback(selector, found, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY)
         refresh()
-        AlertDialog.Builder(activity).setTitle("Cihaz aranıyor… (aynı Wi-Fi)")
+        AlertDialog.Builder(activity).setTitle("Cihaz aranıyor…")
             .setAdapter(names) { _, i -> routes.getOrNull(i)?.select() }
             .setNegativeButton("Kapat", null)
             .setOnDismissListener { router.removeCallback(found) }

@@ -736,6 +736,7 @@ class MainActivity : Activity() {
         playSmall = button(R.drawable.ic_play) { playPause() }
         add(playSmall)
         buttons.addView(position, LinearLayout.LayoutParams(-2, -2))
+        if (!tv) add(button(R.drawable.ic_cast) { caster.open() })      // solda, sürenin yanında
         buttons.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         heart = button(R.drawable.ic_heart) { toggleFav() }
         add(heart)
@@ -753,7 +754,6 @@ class MainActivity : Activity() {
         quality.background = shape(0xFFFFC107.toInt(), 7)
         gearBox.addView(quality, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         add(gearBox)
-        if (!tv) add(button(R.drawable.ic_cast) { caster.open() })
         fullButton = button(R.drawable.ic_full) { fullscreen(!full) }
         add(fullButton)
         bar.addView(buttons)
