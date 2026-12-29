@@ -331,8 +331,7 @@ class MainActivity : Activity() {
         find = barIcon(R.drawable.ic_search)
         find.setOnClickListener {
             val open = search.visibility != View.VISIBLE
-            search.visibility = if (open) View.VISIBLE else View.GONE
-            if (!open) search.setText("") else search.requestFocus()
+            if (open) openSearch() else closeSearch()
         }
         gear = barIcon(R.drawable.ic_gear)
         gear.setOnClickListener { settings() }
@@ -1801,7 +1800,7 @@ class MainActivity : Activity() {
             remote()
             gravity = Gravity.CENTER
             background = shape(0x99000000.toInt(), 24)
-            setOnClickListener { closeDetail() }
+            setOnClickListener { leaveDetail() }
         }, FrameLayout.LayoutParams(dp(44), dp(44)).apply {
             setMargins(dp(if (tv) 24 else 8), dp(if (tv) 12 else 8), 0, 0)
         })
@@ -2589,11 +2588,42 @@ class MainActivity : Activity() {
         list.notifyDataSetChanged()
     }
 
+    private var searched = false      // tıklanan öğe arama sonucundan mı geldi
+
+    private fun keyboard() = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+
+    // Arama simgesine basınca kutuya dokunmadan klavye açılır.
+    private fun openSearch() {
+        search.visibility = View.VISIBLE
+        search.requestFocus()
+        search.post { keyboard().showSoftInput(search, 0) }
+    }
+
+    private fun closeSearch() {
+        searched = false
+        keyboard().hideSoftInputFromWindow(search.windowToken, 0)
+        search.visibility = View.GONE
+        if (search.text.isNotEmpty()) search.setText("")
+    }
+
+    // Arama sonucundan açılan sayfadan / oynatıcıdan dönünce arama kendiliğinden kapanır.
+    private fun leaveDetail() {
+        closeDetail()
+        if (searched) {
+            closeSearch()
+            focusGrid()
+        }
+    }
+
     private fun tap(c: Ch?) {
-        if (c != null) tapped = c
+        if (c != null) {
+            tapped = c
+            searched = search.text.isNotEmpty()
+            if (searched) keyboard().hideSoftInputFromWindow(search.windowToken, 0)
+        }
         when {
             c == null -> return
-            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; render(); toTop(); slide(1); focusGrid(0) }
+            c.url == "" -> { tapped = c; homeSpot = spot(); group = c.group; if (searched) closeSearch(); render(); toTop(); slide(1); focusGrid(0) }
             eps == null && (isShow(c) || kind(c) == 1) -> openDetail(c)
             group == RESUME && eps == null -> openResume(c)
             else -> {
@@ -2641,8 +2671,12 @@ class MainActivity : Activity() {
             if (full) setFull(false)
             requestedOrientation = -1
         } else if (eps != null) eps = null
-        else if (search.text.isNotEmpty()) search.setText("")
+        else if (search.visibility == View.VISIBLE || search.text.isNotEmpty()) closeSearch()
         else { group = null; target = homeSpot }
+        if (searched && detail == null && view.visibility != View.VISIBLE && eps == null) {
+            closeSearch()
+            target = null
+        }
         render()
         slide(-1)
         target?.let { restore(it, playing) }
@@ -3662,14 +3696,14 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            detailBox?.visibility == View.VISIBLE -> closeDetail()
+            detailBox?.visibility == View.VISIBLE -> leaveDetail()
             sheet != null -> closeSheet()
             picker.visibility == View.VISIBLE -> closePicker()
             tv && view.visibility == View.VISIBLE && controls.visibility == View.VISIBLE ->
                 controls.visibility = View.GONE
             full && !tv -> if (resources.configuration.smallestScreenWidthDp >= 600) closePlayer()
                 else fullscreen(false)
-            view.visibility == View.VISIBLE || eps != null || group != null || search.text.isNotEmpty() -> goBack()
+            view.visibility == View.VISIBLE || eps != null || group != null || search.visibility == View.VISIBLE || search.text.isNotEmpty() -> goBack()
             else -> AlertDialog.Builder(this).setMessage("Uygulamadan çıkılsın mı?")
                 .setPositiveButton("Evet") { _, _ -> finish() }
                 .setNegativeButton("Hayır", null)
