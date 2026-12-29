@@ -473,6 +473,9 @@ class MainActivity : Activity() {
     private lateinit var playSmall: ImageView
     private lateinit var playBig: ImageView
     private lateinit var fullButton: ImageView
+    private val caster by lazy {
+        Caster(this, player, { url -> queue.firstOrNull { it.url == url }.let { (it?.name ?: "") to it?.logo } }, { isLive() })
+    }
     private lateinit var scaleButton: ImageView
     private var dragging = false
 
@@ -750,6 +753,7 @@ class MainActivity : Activity() {
         quality.background = shape(0xFFFFC107.toInt(), 7)
         gearBox.addView(quality, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         add(gearBox)
+        if (!tv) add(button(R.drawable.ic_cast) { caster.open() })
         fullButton = button(R.drawable.ic_full) { fullscreen(!full) }
         add(fullButton)
         bar.addView(buttons)
@@ -829,7 +833,13 @@ class MainActivity : Activity() {
         // Dikey ekranda süre yazısı sığsın diye düğmeler biraz daralır.
         val buttons = playSmall.parent as LinearLayout
         for (i in 0 until buttons.childCount) buttons.getChildAt(i).let {
-            if (it !== position && it.layoutParams.height > 1) it.layoutParams.width = dp(if (full) 48 else 36)
+            if (it !== position && it.layoutParams.height > 1) {
+                it.layoutParams.width = dp(if (full) 48 else 32)
+                // Dar düğmede simge küçülmesin diye yan boşluk da azalır.
+                val icon = it as? ImageView ?: (it as? FrameLayout)?.getChildAt(0) as? ImageView
+                val side = dp(if (full) 10 else 4)
+                icon?.setPadding(side, icon.paddingTop, side, icon.paddingBottom)
+            }
         }
         if (tv) fullButton.visibility = View.GONE
         bar.requestLayout()
