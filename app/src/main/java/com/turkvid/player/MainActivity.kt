@@ -736,8 +736,8 @@ class MainActivity : Activity() {
         playSmall = button(R.drawable.ic_play) { playPause() }
         add(playSmall)
         buttons.addView(position, LinearLayout.LayoutParams(-2, -2))
-        if (!tv) add(button(R.drawable.ic_cast) { caster.open() })      // solda, sürenin yanında
         buttons.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        if (!tv) add(button(R.drawable.ic_cast) { caster.open() })      // favorinin solunda
         heart = button(R.drawable.ic_heart) { toggleFav() }
         add(heart)
         audioButton = button(R.drawable.ic_headset) { if (audioTracks().isNotEmpty()) chooseAudio() }
