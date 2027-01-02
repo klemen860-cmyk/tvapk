@@ -2864,7 +2864,10 @@ class MainActivity : Activity() {
         val c = queue.firstOrNull { it.url == url } ?: return
         ownRef = c.ref != null
         val u = Uri.parse(c.url)
-        headers = mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
+        // dosyaload tarayıcı kimliğine bazen 404 veriyor: listede başlık yoksa VLC kimliği, Referer'sız.
+        headers = if (u.host == "dosyaload.com" && c.ua == null && c.ref == null)
+            mapOf("User-Agent" to "VLC/3.0.20 LibVLC/3.0.20", "Accept" to "*/*")
+        else mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
     }
 
     // Uzantısı bilinen dosya olmayan internet linkleri önce HLS olarak açılır.
@@ -2888,7 +2891,7 @@ class MainActivity : Activity() {
         // Ağ / sunucu hatası geçici olabilir: film ve dizide 2, canlıda 1 kez daha denenir.
         val count = again[item.mediaId] ?: 0
         if (item.mediaId.startsWith("http") && (code in 2000..2999 ||
-                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if (isLive()) 1 else 2)) {
+                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if ("//dosyaload.com/" in item.mediaId) 6 else if (isLive()) 1 else 2)) {
             again[item.mediaId] = count + 1
             view.postDelayed({
                 if (player.currentMediaItem?.mediaId == item.mediaId && player.playbackState == Player.STATE_IDLE) {
