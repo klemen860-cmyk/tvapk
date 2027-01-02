@@ -234,8 +234,8 @@ class MainActivity : Activity() {
     private val tried = HashMap<String, MutableSet<String>>()
 
     override fun onCreate(state: Bundle?) {
-        setTheme(if (prefs.getBoolean("light", false)) android.R.style.Theme_Material_Light_NoActionBar
-            else android.R.style.Theme_Material_NoActionBar)
+        setTheme(if (prefs.getBoolean("light", false)) R.style.AppLight
+            else R.style.AppDark)
         super.onCreate(state)
         window.navigationBarColor = 0x99000000.toInt()     // alttaki çubuk: saydam siyah, beyaz ikonlar
         val web = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)

@@ -4,4 +4,26 @@
         <item name="android:statusBarColor">#111217</item>
         <item name="android:navigationBarColor">#111217</item>
     </style>
+    <style name="AppDark" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:alertDialogTheme">@style/AppDark.Dialog</item>
+        <item name="android:popupMenuStyle">@style/AppDark.Menu</item>
+    </style>
+    <style name="AppDark.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/panel_dark_dialog</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+    </style>
+    <style name="AppDark.Menu" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/panel_dark</item>
+    </style>
+    <style name="AppLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:alertDialogTheme">@style/AppLight.Dialog</item>
+        <item name="android:popupMenuStyle">@style/AppLight.Menu</item>
+    </style>
+    <style name="AppLight.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/panel_light_dialog</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+    </style>
+    <style name="AppLight.Menu" parent="@android:style/Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@drawable/panel_light</item>
+    </style>
 </resources>
