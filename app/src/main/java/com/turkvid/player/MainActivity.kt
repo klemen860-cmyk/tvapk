@@ -609,7 +609,7 @@ class MainActivity : Activity() {
         player.trackSelectionParameters = b.build()
     }
 
-    // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses; çift dokunma 15 sn sarar.
+    // Tam ekranda: solda yukarı/aşağı parlaklık, sağda ses. Çift dokunma her boyutta 15 sn sarar.
     private val gestures = object : GestureDetector.SimpleOnGestureListener() {
         private var swipe = 0              // 0: belli değil, 1: parlaklık, 2: ses, 3: yok say, 4: kanal
         private var start = 0f
@@ -625,7 +625,6 @@ class MainActivity : Activity() {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (!full) return false
             if (e.x < view.width * 0.4f) jump(-15) else if (e.x > view.width * 0.6f) jump(15)
             return true
         }
