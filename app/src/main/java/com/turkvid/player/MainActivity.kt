@@ -1211,7 +1211,7 @@ class MainActivity : Activity() {
         } }
     }
 
-    private fun askEpg() = ask("EPG (XMLTV) adresi (boşsa listeden alınır)", listOf("http://…/epg.xml.gz"),
+    private fun askEpg() = ask("Ek EPG adresi (M3U'daki de okunur)", listOf("http://…/epg.xml.gz"),
         listOf("epg_$active"), "KAYDET") { refreshEpg(); toast("Yayın akışı yükleniyor") }
 
     private fun showGuide(c: Ch) {

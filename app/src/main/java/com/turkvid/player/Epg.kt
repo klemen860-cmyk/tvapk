@@ -31,18 +31,34 @@ class Epg(private val dir: File) {
     @Synchronized
     fun load(id: Int, list: File, live: Set<String>, manual: String, fallback: String?, changed: () -> Unit) {
         if (wantedId != id) return
-        val header = list.useLines { it.firstOrNull().orEmpty() }
-        val source = manual.ifBlank {
-            Regex("(?:url-tvg|x-tvg-url)=\"([^\"]+)\"").find(header)?.groupValues?.get(1)?.substringBefore(',')
-                ?: fallback.orEmpty()
-        }.trim()
-        if (source == "") return
+        // Önce elle girilen adres(ler), sonra M3U başındakiler (M3U'da yoksa Xtream sunucusununki).
+        val listed = headerSources(list).ifEmpty { listOfNotNull(fallback) }
+        val sources = (manual.split(',') + listed).map { it.trim() }.filter { it != "" }.distinct()
+        if (sources.isEmpty()) {
+            data = Data(mapOf(), mapOf())
+            changed()
+            return
+        }
         val cache = File(dir, "epg_$id.txt")
-        val stamp = "S\t${source.hashCode()}"
+        val stamp = "S\t${sources.hashCode()}"
         val saved = runCatching { read(cache, stamp) }.getOrNull()
         if (saved != null && wantedId == id) { data = saved; changed() }
         if (saved != null && System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L) return
-        val fresh = download(source, channels(list, live))
+        // Adresler sırayla denenir; sonrakiler yalnız henüz eşleşmeyen kanalları tamamlar.
+        val all = channels(list, live)
+        val keys = HashMap<String, String>()
+        val shows = HashMap<String, List<Show>>()
+        var failed = false
+        for ((i, source) in sources.withIndex()) {
+            val left = all.filterKeys { it !in keys }
+            if (left.isEmpty()) break
+            // Bir adres açılmazsa diğerleri yine yüklenir.
+            val part = runCatching { download(source, left) }.onFailure { failed = true }.getOrNull() ?: continue
+            // Farklı kaynaklardaki aynı kanal kimlikleri karışmasın diye sıra numarası eklenir.
+            part.keys.forEach { (url, key) -> keys[url] = "$i|$key" }
+            part.shows.forEach { (key, value) -> shows["$i|$key"] = value }
+        }
+        val fresh = Data(keys, shows)
         if (fresh.shows.isEmpty()) return
         cache.bufferedWriter().use { w ->
             w.write("$stamp\n")
@@ -51,7 +67,20 @@ class Epg(private val dir: File) {
                 shows.forEach { w.write("P\t$key\t${it.start}\t${it.stop}\t${it.title}\n") }
             }
         }
+        // Eksik kalan akış 12 saat beklemeden bir sonraki açılışta yeniden denenir.
+        if (failed) cache.setLastModified(0)
         if (wantedId == id) { data = fresh; changed() }
+    }
+
+    // M3U başındaki (ilk #EXTINF'ten önceki) url-tvg / x-tvg-url / tvg-url adresleri.
+    private fun headerSources(list: File): List<String> {
+        val attribute = Regex("(?:url-tvg|x-tvg-url|tvg-url)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"']+))", RegexOption.IGNORE_CASE)
+        return list.useLines { lines ->
+            lines.takeWhile { !it.trimStart().startsWith("#EXTINF") }
+                .flatMap { attribute.findAll(it) }
+                .flatMap { m -> m.groupValues.drop(1).joinToString("").split(',') }
+                .map { it.trim() }.filter { it != "" }.toList()
+        }
     }
 
     fun select(id: Int) {
