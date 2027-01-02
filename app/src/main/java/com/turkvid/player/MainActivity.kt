@@ -2537,6 +2537,41 @@ class MainActivity : Activity() {
         Ch(p[0], p[1], LOCAL)
     }
 
+    private var swipeX = 0f
+    private var swipeY = 0f
+    private var swipeOn = false     // bu dokunuş hâlâ sekme kaydırması olabilir
+    private var swiped = false      // sekme değişti; parmak kalkana kadar olaylar yutulur
+
+    // Açılış ekranında sağdan sola kaydırma sonraki, soldan sağa kaydırma önceki sekmeye geçer.
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeX = e.x
+                swipeY = e.y
+                swiped = false
+                swipeOn = atHome && view.visibility != View.VISIBLE && detailBox?.visibility != View.VISIBLE
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> swipeOn = false
+            MotionEvent.ACTION_MOVE -> if (swipeOn && !swiped) {
+                val dx = e.x - swipeX
+                val dy = e.y - swipeY
+                // Önce dikey hareket başladıysa liste kaydırılıyordur.
+                if (Math.abs(dy) > dp(24) && Math.abs(dy) > Math.abs(dx)) swipeOn = false
+                else if (Math.abs(dx) > dp(70) && Math.abs(dx) > 2 * Math.abs(dy)) {
+                    swiped = true
+                    // Parmağın altındaki kutu tıklanmış sayılmasın.
+                    val cancel = MotionEvent.obtain(e)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    val order = listOf(3, 1, 2)
+                    order.getOrNull(order.indexOf(tab) + if (dx < 0) 1 else -1)?.let { setTab(it) }
+                }
+            }
+        }
+        return if (swiped) true else super.dispatchTouchEvent(e)
+    }
+
     private fun setTab(t: Int) { val dir = if (listOf(3, 1, 2).indexOf(t) < listOf(3, 1, 2).indexOf(tab)) -1 else 1; tab = t; group = null; eps = null; render(); toTop(); slide(dir); focusGrid(0) }
 
     private fun recent() = prefs.getString(recentName, "")!!.split("\n").filter { it != "" }
