@@ -34,7 +34,7 @@ import java.net.*
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
-data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null, val rating: Double = 0.0)
+data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null, val rating: Double = 0.0, val sub: String? = null)
 
 val HLS_SITES = setOf("dosyaload.com", "vidmixi.com")
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -129,6 +129,7 @@ private fun writeList(to: File, stamp: String, list: List<Ch>) {
         for (c in list) {
             for (v in listOf(c.name, c.url, c.group, c.ua, c.ref, c.logo, c.imdb)) put(v)
             d.writeDouble(c.rating)
+            put(c.sub)
         }
     }
     to.delete()
@@ -146,7 +147,7 @@ private fun readList(from: File, stamp: String): List<Ch> =
         }
         fun opt() = text().ifEmpty { null }
         check(text() == stamp)
-        List(d.readInt()) { Ch(text(), text(), text(), opt(), opt(), opt(), opt(), d.readDouble()) }
+        List(d.readInt()) { Ch(text(), text(), text(), opt(), opt(), opt(), opt(), d.readDouble(), opt()) }
     }
 
 // "TR: Film Adı (2024) 1080p Dublaj" gibi adlardan TMDb'de denenecek (ad, yıl) çiftleri.
@@ -2969,6 +2970,11 @@ class MainActivity : Activity() {
         val ext = (Uri.parse(url).lastPathSegment ?: "").substringAfterLast('.', "").lowercase()
         val file = ext in listOf("mp4", "mkv", "avi", "ts", "mov", "webm", "flv", "mpg", "mp3", "m4v")
         if (url.startsWith("http") && !file) b.setMimeType(prefs.getString(typeKey(url), null) ?: MimeTypes.APPLICATION_M3U8)
+        // Devam listesi gibi yerlerden açılınca altyazı adresi ana listeden bulunur.
+        val subtitle = queue.firstOrNull { it.url == url }?.sub ?: all.firstOrNull { it.url == url && it.sub != null }?.sub
+        if (subtitle != null) b.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle))
+            .setMimeType(if (subtitle.substringBefore('?').endsWith(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT)
+            .setLanguage("tr").setLabel("Eklenen altyazı").build()))
         return b.build()
     }
 
@@ -3639,7 +3645,7 @@ class MainActivity : Activity() {
     private fun cacheOf(file: File) = File(filesDir, file.name + ".bin")
 
     // Sondaki sayı, kayıt biçimi veya çözümleme kuralları değiştiğinde artırılır.
-    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-2"
+    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-3"
 
     private fun load(file: File): List<Ch> {
         runCatching { return readList(cacheOf(file), stampOf(file)) }
@@ -3661,14 +3667,18 @@ class MainActivity : Activity() {
         var ref: String? = null
         var logo: String? = null
         var imdb: String? = null
+        var sub: String? = null      // dışarıdan eklenen altyazı adresi
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXTINF")) {
+                sub = null
                 grp = attribute(line, "group-title=\"") ?: "GENEL"
                 logo = attribute(line, "tvg-logo=\"")
                 imdb = attribute(line, "imdb-id=\"")
                     ?.takeIf { it.length > 2 && it.startsWith("tt") && it.drop(2).all(Char::isDigit) }
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
+            } else if (line.startsWith("#EXTVLCOPT:sub-file=")) {
+                sub = line.substringAfter('=').trim().takeIf { it.startsWith("http") }
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
             } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
@@ -3676,7 +3686,7 @@ class MainActivity : Activity() {
             } else if (line.isNotEmpty() && !line.startsWith("#")) {
                 // Satırda imdb-id yoksa adresin içindeki kod kullanılır.
                 if (imdb == null && mayHaveImdb(line)) imdb = imdbInUrl.find(line)?.value
-                var entry = Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb)
+                var entry = Ch(name.ifBlank { "KANAL" }, line, grp, ua, ref, logo, imdb, sub = sub)
                 // Yalnız filmlerin adı sadeleştirilir; canlı yayın ve bölümler olduğu gibi kalır.
                 if (kind(entry) == 1) {
                     val (clean, rating) = filmName(entry.name)
@@ -3689,6 +3699,7 @@ class MainActivity : Activity() {
                 imdb = null
                 ua = null
                 ref = null
+                sub = null
                 name = ""
                 grp = "GENEL"
             }
