@@ -43,7 +43,9 @@ class Epg(private val dir: File) {
         val stamp = "S\t${sources.hashCode()}"
         val saved = runCatching { read(cache, stamp) }.getOrNull()
         if (saved != null && wantedId == id) { data = saved; changed() }
-        if (saved != null && System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L) return
+        // Liste güncellendiyse (dosyası akıştan yeniyse) 12 saat beklenmez, akış hemen yeniden indirilir.
+        if (saved != null && cache.lastModified() >= list.lastModified() &&
+            System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L) return
         // Adresler sırayla denenir; sonrakiler yalnız henüz eşleşmeyen kanalları tamamlar.
         val all = channels(list, live)
         val keys = HashMap<String, String>()
