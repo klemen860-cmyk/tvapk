@@ -35,6 +35,7 @@ import kotlin.concurrent.thread
 
 data class Ch(val name: String, val url: String, val group: String, val ua: String? = null, val ref: String? = null, val logo: String? = null, val imdb: String? = null, val rating: Double = 0.0)
 
+val HLS_SITES = setOf("dosyaload.com", "vidmixi.com")
 const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 const val LOCAL = "YEREL DOSYALAR"
 const val ALL = "Tümü"
@@ -2865,10 +2866,10 @@ class MainActivity : Activity() {
         ownRef = c.ref != null
         val u = Uri.parse(c.url)
         // dosyaload tarayıcı kimliğine bazen 404 veriyor: listede başlık yoksa VLC kimliği, Referer'sız.
-        headers = if (u.host == "dosyaload.com" && u.pathSegments.firstOrNull() != "list" && c.ua == null && c.ref == null)
+        headers = if (u.host in HLS_SITES && u.pathSegments.firstOrNull() != "list" && c.ua == null && c.ref == null)
             mapOf("User-Agent" to "VLC/3.0.20 LibVLC/3.0.20", "Accept" to "*/*")
         else mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/")) +
-            (if (u.host == "dosyaload.com") mapOf("Accept" to "*/*", "Icy-MetaData" to "1") else emptyMap())
+            (if (u.host in HLS_SITES) mapOf("Accept" to "*/*", "Icy-MetaData" to "1") else emptyMap())
     }
 
     // Uzantısı bilinen dosya olmayan internet linkleri önce HLS olarak açılır.
@@ -2892,11 +2893,11 @@ class MainActivity : Activity() {
         // Ağ / sunucu hatası geçici olabilir: film ve dizide 2, canlıda 1 kez daha denenir.
         val count = again[item.mediaId] ?: 0
         if (item.mediaId.startsWith("http") && (code in 2000..2999 ||
-                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if ("//dosyaload.com/" in item.mediaId) 6 else if (isLive()) 1 else 2)) {
+                code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if (Uri.parse(item.mediaId).host in HLS_SITES) 6 else if (isLive()) 1 else 2)) {
             again[item.mediaId] = count + 1
             // dosyaload: her denemede VLC ve tarayıcı kimliği sırayla kullanılır.
-            if ("//dosyaload.com/" in item.mediaId && !ownRef) headers =
-                if (headers["Referer"] == null) mapOf("User-Agent" to UA, "Referer" to "https://dosyaload.com/", "Accept" to "*/*", "Icy-MetaData" to "1")
+            if (Uri.parse(item.mediaId).host in HLS_SITES && !ownRef) headers =
+                if (headers["Referer"] == null) mapOf("User-Agent" to UA, "Referer" to "https://${Uri.parse(item.mediaId).host}/", "Accept" to "*/*", "Icy-MetaData" to "1")
                 else mapOf("User-Agent" to "VLC/3.0.20 LibVLC/3.0.20", "Accept" to "*/*")
             view.postDelayed({
                 if (player.currentMediaItem?.mediaId == item.mediaId && player.playbackState == Player.STATE_IDLE) {
