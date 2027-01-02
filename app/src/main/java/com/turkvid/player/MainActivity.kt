@@ -617,6 +617,13 @@ class MainActivity : Activity() {
                 if (pick != null) b.setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second))
             }
         }
+        // Listede altyazı linki olan videolarda (dublaj olsa da) varsayılan "Türkçe Forced" altyazıdır.
+        if (queue.firstOrNull { it.url == url }?.sub != null || all.any { it.url == url && it.sub != null }) {
+            tracksOf(C.TRACK_TYPE_TEXT).firstOrNull { (g, i) -> g.getTrackFormat(i).label == "Türkçe Forced" }?.let { (g, i) ->
+                b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+            }
+        }
         player.trackSelectionParameters = b.build()
     }
 
@@ -2993,7 +3000,7 @@ class MainActivity : Activity() {
         val title = language?.let { java.util.Locale(it).getDisplayLanguage(java.util.Locale("tr")) } ?: "Altyazı ${index + 1}"
         return MediaItem.SubtitleConfiguration.Builder(Uri.parse(link))
             .setMimeType(if (file.endsWith(".srt")) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT)
-            .setLanguage(language).setLabel("$title (eklenen)").build()
+            .setLanguage(language).setLabel(if ("forced" in file) "$title Forced" else title).build()
     }
 
     // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
