@@ -2502,8 +2502,77 @@ class MainActivity : Activity() {
             if (box.orientation == LinearLayout.VERTICAL) box.addView(progress, LinearLayout.LayoutParams(-1, dp(8)))
             else box.addView(progress, LinearLayout.LayoutParams(dp(64), dp(8)))
         }
+        // Grubun resmi yüklendiyse ad yerine kutuya sığdırılmış resim gösterilir.
+        val picture = if (c.url == "") groupLogo(c.group) else null
+        if (picture != null) {
+            box.removeAllViews()
+            box.orientation = LinearLayout.HORIZONTAL
+            box.gravity = Gravity.CENTER_VERTICAL
+            val pic = ImageView(this)
+            pic.scaleType = ImageView.ScaleType.FIT_CENTER
+            pic.contentDescription = c.name
+            pic.setImageBitmap(picture)
+            box.addView(pic, LinearLayout.LayoutParams(0, -1, 1f))
+            box.addView(label(c.logo ?: "", 12f, dim))
+        }
         box.layoutParams = AbsListView.LayoutParams(-1, dp(height))
         return box
+    }
+
+    private var groupLogos = mapOf<String, String>()
+    private var groupLogosOf = ""
+    private val groupTried = HashSet<String>()
+
+    // M3U başındaki (ilk #EXTINF'ten önceki) "#EXTGRPLOGO:Grup adı,https://adres/resim.png" satırları.
+    private fun groupLogo(group: String): Bitmap? {
+        val file = File(filesDir, listFile())
+        val stamp = "${file.path}:${file.lastModified()}"
+        if (stamp != groupLogosOf) {
+            groupLogosOf = stamp
+            groupTried.clear()      // liste güncellenince açılmayan resimler yeniden denenir
+            groupLogos = runCatching {
+                file.useLines { lines ->
+                    lines.map { it.trim() }.takeWhile { !it.startsWith("#EXTINF") }
+                        .filter { it.startsWith("#EXTGRPLOGO:") && ",http" in it }
+                        .associate {
+                            val rest = it.substringAfter(':')
+                            val cut = rest.indexOf(",http")
+                            rest.substring(0, cut).trim().lowercase() to rest.substring(cut + 1).trim()
+                        }
+                }
+            }.getOrDefault(mapOf())
+        }
+        val url = groupLogos[group.trim().lowercase()] ?: return null
+        images.get("grp:$url")?.let { return it }
+        if (groupTried.add(url)) thumbPool.execute {
+            // Saydam PNG'ler siyah görünmesin diye afişlerden ayrı, saydamlık korunarak çözülür.
+            val found = runCatching {
+                val saved = File(filesDir, "grp_${url.hashCode()}")
+                val bytes = if (saved.exists()) saved.readBytes() else {
+                    val c = URL(url).openConnection() as HttpURLConnection
+                    c.setRequestProperty("User-Agent", UA)
+                    c.connectTimeout = 10000
+                    c.readTimeout = 10000
+                    c.inputStream.use { it.readBytes() }
+                }
+                val o = BitmapFactory.Options()
+                o.inJustDecodeBounds = true
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                o.inSampleSize = 1
+                while (o.outWidth / (o.inSampleSize * 2) >= dp(200)) o.inSampleSize *= 2
+                o.inJustDecodeBounds = false
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)?.also { saved.writeBytes(bytes) }
+            }.getOrNull()
+            runOnUiThread {
+                // Bellekten düşen resim sonradan yeniden okunabilsin; açılmayan ise tekrar denenmez.
+                if (found != null) {
+                    images.put("grp:$url", found)
+                    groupTried.remove(url)
+                    list.notifyDataSetChanged()
+                }
+            }
+        }
+        return null
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
