@@ -39,8 +39,36 @@ class Caster(
     private val activity: Activity,
     private val player: Player,
     private val info: (String) -> Pair<String, String?>,
-    private val live: () -> Boolean
+    private val live: () -> Boolean,
+    private val headers: () -> Map<String, String>
 ) {
+    private var relay: Relay? = null
+    private val power by lazy {
+        (activity.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "beyiptv:cast").apply { setReferenceCounted(false) }
+    }
+    @Suppress("DEPRECATION")
+    private val wifi by lazy {
+        (activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+            .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "beyiptv:cast")
+            .apply { setReferenceCounted(false) }
+    }
+
+    // Yayın telefon üzerinden aktarılıyor; uygulama arka planda da çalışmalı.
+    val relaying get() = relay != null
+
+    fun stopRelay() {
+        val old = relay ?: return
+        relay = null
+        old.stop()
+        if (power.isHeld) power.release()
+        if (wifi.isHeld) wifi.release()
+    }
+
+    fun end() {
+        context?.sessionManager?.endCurrentSession(true)
+        stopRelay()
+    }
     private var context: CastContext? = null
 
     private val session get() = context?.sessionManager?.currentCastSession?.takeIf { it.isConnected }
@@ -55,7 +83,10 @@ class Caster(
             val at = s.remoteMediaClient?.approximateStreamPosition ?: 0L
             if (!live() && at > 0) player.seekTo(at)
         }
-        override fun onSessionEnded(s: CastSession, error: Int) = player.prepare()
+        override fun onSessionEnded(s: CastSession, error: Int) {
+            stopRelay()
+            player.prepare()
+        }
         override fun onSessionStartFailed(s: CastSession, error: Int) = toast("Cihaza bağlanılamadı ($error)")
         override fun onSessionStarting(s: CastSession) {}
         override fun onSessionResuming(s: CastSession, id: String) {}
@@ -96,23 +127,47 @@ class Caster(
                 path.endsWith(".ts") -> "video/mp2t"
                 else -> "video/mp4"
             }
-            val (name, logo) = info(item.mediaId)
-            val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE)
-            meta.putString(MediaMetadata.KEY_TITLE, name)
-            if (!logo.isNullOrEmpty()) meta.addImage(WebImage(Uri.parse(logo)))
-            val media = MediaInfo.Builder(url)
-                .setStreamType(if (isLive) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
-                .setContentType(type)
-                .setMetadata(meta)
-                .build()
-            val request = MediaLoadRequestData.Builder().setMediaInfo(media).setAutoplay(true)
-            if (!isLive) request.setCurrentTime(maxOf(0L, player.currentPosition))
-            client.load(request.build()).setResultCallback {
-                if (!it.status.isSuccess) toast("TV bu yayını açamadı")
+            stopRelay()
+            // .m3u8 ve bilinen dosyalar doğrudan gider; uzantısız linkler telefon üzerinden aktarılır.
+            if (path.contains('.')) return@post load(item, url, type, isLive)
+            val sent = headers()
+            kotlin.concurrent.thread {
+                val made = runCatching {
+                    val r = Relay(sent)
+                    runCatching { Triple(r, r.address(url), r.typeOf(url)) }.onFailure { r.stop() }.getOrThrow()
+                }.getOrNull()
+                android.os.Handler(activity.mainLooper).post {
+                    // Bu arada başka videoya geçildiyse eskisi gönderilmez.
+                    if (player.currentMediaItem?.mediaId != item.mediaId) { made?.first?.stop(); return@post }
+                    if (made == null) return@post toast("Yayın aktarılamadı; telefon ve TV aynı Wi-Fi'de olmalı")
+                    stopRelay()
+                    relay = made.first
+                    power.acquire(6 * 3600_000L)
+                    wifi.acquire()
+                    load(item, made.second, made.third, isLive)
+                }
             }
-            player.pause()
-            player.stop()
         }
+    }
+
+    private fun load(item: MediaItem, url: String, type: String, isLive: Boolean) {
+        val client = session?.remoteMediaClient ?: return
+        val (name, logo) = info(item.mediaId)
+        val meta = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE)
+        meta.putString(MediaMetadata.KEY_TITLE, name)
+        if (!logo.isNullOrEmpty()) meta.addImage(WebImage(Uri.parse(logo)))
+        val media = MediaInfo.Builder(url)
+            .setStreamType(if (isLive) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(type)
+            .setMetadata(meta)
+            .build()
+        val request = MediaLoadRequestData.Builder().setMediaInfo(media).setAutoplay(true)
+        if (!isLive) request.setCurrentTime(maxOf(0L, player.currentPosition))
+        client.load(request.build()).setResultCallback {
+            if (!it.status.isSuccess) toast("TV bu yayını açamadı")
+        }
+        player.pause()
+        player.stop()
     }
 
     // Yayınla düğmesi

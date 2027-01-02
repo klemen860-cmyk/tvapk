@@ -483,7 +483,7 @@ class MainActivity : Activity() {
     private lateinit var playBig: ImageView
     private lateinit var fullButton: ImageView
     private val caster by lazy {
-        Caster(this, player, { url -> queue.firstOrNull { it.url == url }.let { (it?.name ?: "") to it?.logo } }, { isLive() })
+        Caster(this, player, { url -> queue.firstOrNull { it.url == url }.let { (it?.name ?: "") to it?.logo } }, { isLive() }, { headers.toMap() })
     }
     private lateinit var scaleButton: ImageView
     private lateinit var lockButton: ImageView
@@ -3839,7 +3839,8 @@ class MainActivity : Activity() {
         save(player.currentMediaItem, player.currentPosition)
         val playing = player.playWhenReady && player.currentMediaItem != null &&
             (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
-        if (tv || !backgroundPlay || !playing || isFinishing || !startBackground()) player.pause()
+        if (caster.relaying) startBackground()      // TV'ye aktarım sürsün
+        else if (tv || !backgroundPlay || !playing || isFinishing || !startBackground()) player.pause()
     }
 
     override fun onStart() {
@@ -3852,8 +3853,11 @@ class MainActivity : Activity() {
     // Bildirim gösteren servis, Android'in uygulamayı arka planda durdurmasını önler.
     private fun startBackground(): Boolean {
         PlaybackService.onStopRequest = {
-            save(player.currentMediaItem, player.currentPosition)
-            player.pause()
+            if (caster.relaying) caster.end()
+            else {
+                save(player.currentMediaItem, player.currentPosition)
+                player.pause()
+            }
         }
         val title = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }?.name ?: "Oynatılıyor"
         val intent = Intent(this, PlaybackService::class.java).putExtra("title", title)
@@ -3865,6 +3869,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         stopService(Intent(this, PlaybackService::class.java))
         PlaybackService.onStopRequest = null
+        caster.stopRelay()
         controls.removeCallbacks(tick)
         view.removeCallbacks(barScan)
         player.release()
