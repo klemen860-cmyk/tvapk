@@ -2972,10 +2972,28 @@ class MainActivity : Activity() {
         if (url.startsWith("http") && !file) b.setMimeType(prefs.getString(typeKey(url), null) ?: MimeTypes.APPLICATION_M3U8)
         // Devam listesi gibi yerlerden açılınca altyazı adresi ana listeden bulunur.
         val subtitle = queue.firstOrNull { it.url == url }?.sub ?: all.firstOrNull { it.url == url && it.sub != null }?.sub
-        if (subtitle != null) b.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle))
-            .setMimeType(if (subtitle.substringBefore('?').endsWith(".srt", true)) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT)
-            .setLanguage("tr").setLabel("Eklenen altyazı").build()))
+        if (subtitle != null) {
+            val links = subtitle.split('\n')
+            b.setSubtitleConfigurations(links.mapIndexed { i, link -> subtitleOf(link, i, links.size) })
+        }
         return b.build()
+    }
+
+    // Dil, dosya adının başından anlaşılır: tur_sub.vtt, eng_sub.vtt ...
+    private fun subtitleOf(link: String, index: Int, count: Int): MediaItem.SubtitleConfiguration {
+        val file = link.substringBefore('?').substringAfterLast('/').lowercase()
+        val language = when (file.split('_', '-', '.').first()) {
+            "tr", "tur" -> "tr"
+            "en", "eng" -> "en"
+            "de", "ger", "deu" -> "de"
+            "fr", "fre", "fra" -> "fr"
+            "ar", "ara" -> "ar"
+            else -> if (count == 1) "tr" else null      // tek altyazı Türkçe sayılır
+        }
+        val title = language?.let { java.util.Locale(it).getDisplayLanguage(java.util.Locale("tr")) } ?: "Altyazı ${index + 1}"
+        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(link))
+            .setMimeType(if (file.endsWith(".srt")) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT)
+            .setLanguage(language).setLabel("$title (eklenen)").build()
     }
 
     // Açılmazsa diğer türle (HLS / düz akış) kaynağı baştan kurup dener.
@@ -3645,7 +3663,7 @@ class MainActivity : Activity() {
     private fun cacheOf(file: File) = File(filesDir, file.name + ".bin")
 
     // Sondaki sayı, kayıt biçimi veya çözümleme kuralları değiştiğinde artırılır.
-    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-3"
+    private fun stampOf(file: File) = "${file.length()}:${file.lastModified()}:kural-4"
 
     private fun load(file: File): List<Ch> {
         runCatching { return readList(cacheOf(file), stampOf(file)) }
@@ -3678,7 +3696,9 @@ class MainActivity : Activity() {
                     ?.takeIf { it.length > 2 && it.startsWith("tt") && it.drop(2).all(Char::isDigit) }
                 name = line.substring(line.indexOf(',', maxOf(0, line.lastIndexOf('"'))) + 1).trim()
             } else if (line.startsWith("#EXTVLCOPT:sub-file=")) {
-                sub = line.substringAfter('=').trim().takeIf { it.startsWith("http") }
+                // Her satır bir altyazıdır; adresler alt alta birleştirilerek saklanır.
+                val found = line.substringAfter('=').trim()
+                if (found.startsWith("http")) sub = listOfNotNull(sub, found).joinToString("\n")
             } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
                 ua = line.substringAfter('=')
             } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
