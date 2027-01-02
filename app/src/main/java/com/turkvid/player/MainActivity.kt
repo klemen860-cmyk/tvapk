@@ -2523,24 +2523,32 @@ class MainActivity : Activity() {
     private var groupLogosOf = ""
     private val groupTried = HashSet<String>()
 
-    // M3U başındaki (ilk #EXTINF'ten önceki) "#EXTGRPLOGO:Grup adı,https://adres/resim.png" satırları.
+    // M3U içindeki "#EXTGRPLOGO:Grup adı,https://adres/resim.png" satırları.
     private fun groupLogo(group: String): Bitmap? {
         val file = File(filesDir, listFile())
         val stamp = "${file.path}:${file.lastModified()}"
         if (stamp != groupLogosOf) {
             groupLogosOf = stamp
             groupTried.clear()      // liste güncellenince açılmayan resimler yeniden denenir
-            groupLogos = runCatching {
-                file.useLines { lines ->
-                    lines.map { it.trim() }.takeWhile { !it.startsWith("#EXTINF") }
-                        .filter { it.startsWith("#EXTGRPLOGO:") && ",http" in it }
-                        .associate {
-                            val rest = it.substringAfter(':')
-                            val cut = rest.indexOf(",http")
-                            rest.substring(0, cut).trim().lowercase() to rest.substring(cut + 1).trim()
-                        }
+            // Satır dosyanın neresinde olursa olsun okunur; büyük listede ekran donmasın diye arka planda taranır.
+            thumbPool.execute {
+                val found = runCatching {
+                    file.useLines { lines ->
+                        lines.map { it.trim() }.filter { it.startsWith("#EXTGRPLOGO:") && ",http" in it }
+                            .associate {
+                                val rest = it.substringAfter(':')
+                                val cut = rest.indexOf(",http")
+                                rest.substring(0, cut).trim().lowercase() to rest.substring(cut + 1).trim()
+                            }
+                    }
+                }.getOrDefault(mapOf())
+                runOnUiThread {
+                    if (stamp == groupLogosOf) {
+                        groupLogos = found
+                        list.notifyDataSetChanged()
+                    }
                 }
-            }.getOrDefault(mapOf())
+            }
         }
         val url = groupLogos[group.trim().lowercase()] ?: return null
         images.get("grp:$url")?.let { return it }
