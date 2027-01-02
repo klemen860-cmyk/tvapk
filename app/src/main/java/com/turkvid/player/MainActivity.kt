@@ -2865,9 +2865,10 @@ class MainActivity : Activity() {
         ownRef = c.ref != null
         val u = Uri.parse(c.url)
         // dosyaload tarayıcı kimliğine bazen 404 veriyor: listede başlık yoksa VLC kimliği, Referer'sız.
-        headers = if (u.host == "dosyaload.com" && c.ua == null && c.ref == null)
+        headers = if (u.host == "dosyaload.com" && u.pathSegments.firstOrNull() != "list" && c.ua == null && c.ref == null)
             mapOf("User-Agent" to "VLC/3.0.20 LibVLC/3.0.20", "Accept" to "*/*")
-        else mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/"))
+        else mapOf("User-Agent" to (c.ua ?: UA), "Referer" to (c.ref ?: "${u.scheme}://${u.authority}/")) +
+            (if (u.host == "dosyaload.com") mapOf("Accept" to "*/*", "Icy-MetaData" to "1") else emptyMap())
     }
 
     // Uzantısı bilinen dosya olmayan internet linkleri önce HLS olarak açılır.
@@ -2893,6 +2894,10 @@ class MainActivity : Activity() {
         if (item.mediaId.startsWith("http") && (code in 2000..2999 ||
                 code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) && count < (if ("//dosyaload.com/" in item.mediaId) 6 else if (isLive()) 1 else 2)) {
             again[item.mediaId] = count + 1
+            // dosyaload: her denemede VLC ve tarayıcı kimliği sırayla kullanılır.
+            if ("//dosyaload.com/" in item.mediaId && !ownRef) headers =
+                if (headers["Referer"] == null) mapOf("User-Agent" to UA, "Referer" to "https://dosyaload.com/", "Accept" to "*/*", "Icy-MetaData" to "1")
+                else mapOf("User-Agent" to "VLC/3.0.20 LibVLC/3.0.20", "Accept" to "*/*")
             view.postDelayed({
                 if (player.currentMediaItem?.mediaId == item.mediaId && player.playbackState == Player.STATE_IDLE) {
                     if (isLive()) player.seekToDefaultPosition()
