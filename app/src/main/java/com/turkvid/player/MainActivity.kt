@@ -886,7 +886,7 @@ class MainActivity : Activity() {
         // Dizide "Ad S01E01", film ve kanalda puan yazısı olmadan ad.
         val ep = episodeOf(c.name)
         videoName.text = if (ep != null) "%s S%02dE%02d".format(ep.show, ep.season, ep.number)
-            else c.name.replace(scoreText, "").trim()
+            else c.name.replace(scoreText, "").trim() + (epg.now(c.url)?.let { "  •  " + it.text() } ?: "")
         thumb.visibility = if (c.logo.isNullOrEmpty()) View.GONE else View.VISIBLE
         val picture = c.logo?.let { images.get(it) }
         if (picture != null) thumb.setImageBitmap(picture)
@@ -1196,7 +1196,31 @@ class MainActivity : Activity() {
     }
 
     // Puan ve eklenme tarihi M3U'da yok; Xtream API'den alınır.
+    private val epg by lazy { Epg(filesDir) }
+
+    private fun refreshEpg() {
+        val id = active
+        epg.select(id)
+        val live = all.filter { kind(it) == 3 }.map { it.url }.toHashSet()
+        if (live.isEmpty()) return
+        val source = File(filesDir, listFile(id))
+        val manual = prefs.getString("epg_$id", "")!!
+        val fallback = if (prefs.getString("server", "") != "") base("xmltv.php") else null
+        thread { runCatching {
+            epg.load(id, source, live, manual, fallback) { runOnUiThread { list.notifyDataSetChanged() } }
+        } }
+    }
+
+    private fun askEpg() = ask("EPG (XMLTV) adresi (boşsa listeden alınır)", listOf("http://…/epg.xml.gz"),
+        listOf("epg_$active"), "KAYDET") { refreshEpg(); toast("Yayın akışı yükleniyor") }
+
+    private fun showGuide(c: Ch) {
+        val shows = epg.schedule(c.url).map { it.text() }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(c.name).setItems(shows, null).setPositiveButton("KAPAT", null).show()
+    }
+
     private fun refreshMeta() {
+        refreshEpg()
         if (prefs.getString("server", "") == "") return
         val id = active
         thread { runCatching {
@@ -2347,10 +2371,10 @@ class MainActivity : Activity() {
 
     private fun settings() {
         val names = arrayOf("M3U linki ekle", "Xtream girişi ekle", "M3U dosyası / video aç", "Açık / koyu tema",
-            "TMDb API anahtarı", "Listelerim", "Güncellemeyi denetle")
+            "TMDb API anahtarı", "Listelerim", "Güncellemeyi denetle", "Yayın akışı (EPG) adresi")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
             when (i) { 0 -> addProfile(false); 1 -> addProfile(true); 2 -> pickFile(); 3 -> toggleTheme()
-                4 -> askTmdb(); 5 -> showProfiles(); else -> checkUpdate(true) }
+                4 -> askTmdb(); 5 -> showProfiles(); 6 -> checkUpdate(true); else -> askEpg() }
         }.show()
     }
 
@@ -2417,6 +2441,9 @@ class MainActivity : Activity() {
             name.gravity = Gravity.CENTER
             name.setLines(2)
             box.addView(name, LinearLayout.LayoutParams(-1, -2))
+            epg.now(c.url)?.let { box.addView(label(it.title, 11f, dim).apply {
+                gravity = Gravity.CENTER; setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(-1, -2)) }
         } else {
             val ep = if (eps != null) episodeOf(c.name) else null
             if (ep == null) {
@@ -2427,8 +2454,15 @@ class MainActivity : Activity() {
             val texts = column()
             texts.setPadding(dp(14), 0, 0, 0)
             texts.addView(label(mark + (ep?.let { "Bölüm ${it.number}" + if (it.title != "") " - ${it.title}" else "" } ?: c.name), 16f, if (on) accent else fg))
-            val sub = ep?.let { "Sezon ${it.season}" } ?: c.group
-            texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim))
+            val show = epg.now(c.url)
+            val sub = ep?.let { "Sezon ${it.season}" } ?: show?.text() ?: c.group
+            texts.addView(label(if (on) "Şimdi oynatılıyor / $sub" else sub, 12f, if (on) accent else dim).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            if (show != null) {
+                val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                bar.progress = show.percent()
+                bar.progressTintList = ColorStateList.valueOf(accent)
+                texts.addView(bar, LinearLayout.LayoutParams(dp(160), dp(6)))
+            }
             box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val watch = if (c.url == "") null else resume.firstOrNull { it.ch.url == c.url }
@@ -2971,8 +3005,10 @@ class MainActivity : Activity() {
             if (watched) "İzlendi işaretini kaldır" else "İzlendi işaretle")
         val shown = if (isShow(c)) arrayOf(names[0])
             else if (resume.any { it.ch.url == c.url }) names + "Devam listesinden kaldır" else names
-        AlertDialog.Builder(this).setTitle(c.name).setItems(shown) { _, i ->
-            when (i) {
+        val guide = epg.schedule(c.url).isNotEmpty()
+        val items = if (guide) arrayOf(*shown, "Yayın akışı") else arrayOf(*shown)
+        AlertDialog.Builder(this).setTitle(c.name).setItems(items) { _, i ->
+            if (guide && i == shown.size) showGuide(c) else when (i) {
                 0 -> { prefs.edit().putStringSet(favName, if (c.url in fav) fav - c.url else fav + c.url).apply(); render() }
                 1 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("link", c.url))
@@ -3052,7 +3088,8 @@ class MainActivity : Activity() {
                     else -> link(type, o.optString("stream_id"), o.optString("container_extension", "mp4"))
                 }
                 val icon = o.optString("stream_icon").ifBlank { o.optString("cover") }.replace("\"", "")
-                out.append("#EXTINF:-1 tvg-logo=\"$icon\" group-title=\"${names[o.optString("category_id")] ?: "DİĞER"}\",")
+                val tvg = o.optString("epg_channel_id").replace("\"", "").takeIf { it != "null" }.orEmpty()
+                out.append("#EXTINF:-1 tvg-id=\"$tvg\" tvg-logo=\"$icon\" group-title=\"${names[o.optString("category_id")] ?: "DİĞER"}\",")
                     .append(o.optString("name")).append('\n').append(url).append('\n')
             }
         }
