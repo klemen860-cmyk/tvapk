@@ -1,5 +1,6 @@
 package com.turkvid.player
 
+import android.content.pm.ActivityInfo
 import android.app.*
 import android.content.*
 import android.content.ClipboardManager
@@ -304,6 +305,13 @@ class MainActivity : Activity() {
             }
         })
 
+        // Arka planda: arama gelince veya kulaklık çıkınca durur, ekran kapalıyken yayın kesilmez.
+        player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
+        player.setHandleAudioBecomingNoisy(true)
+        player.setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
+        if (!tv && backgroundPlay && android.os.Build.VERSION.SDK_INT >= 33)
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 77)
+
         view = PlayerView(this)
         view.player = player
         view.useController = false            // kontroller aşağıda: buildControls()
@@ -478,6 +486,8 @@ class MainActivity : Activity() {
         Caster(this, player, { url -> queue.firstOrNull { it.url == url }.let { (it?.name ?: "") to it?.logo } }, { isLive() })
     }
     private lateinit var scaleButton: ImageView
+    private lateinit var lockButton: ImageView
+    private var rotationLocked = false
     private var dragging = false
 
     private val tick = object : Runnable {
@@ -764,6 +774,10 @@ class MainActivity : Activity() {
         scaleButton = button(R.drawable.ic_scale) { chooseScale() }
         scaleButton.setPadding(dp(6), dp(6), dp(6), dp(6))
         controls.addView(scaleButton)
+        lockButton = button(R.drawable.ic_lock_open) { toggleRotationLock() }
+        lockButton.contentDescription = "Döndürme kilidi"
+        controls.addView(lockButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL)
+            .apply { leftMargin = dp(20) })
         if (!tv) {
             val exit = TextView(this)
             exit.text = "←"
@@ -829,6 +843,8 @@ class MainActivity : Activity() {
             Gravity.END or if (full) Gravity.BOTTOM else Gravity.TOP).apply {
             setMargins(0, dp(6), if (full) dp(28) else dp(6), if (full) dp(112) else 0)
         }
+        lockButton.visibility = if (full && !tv) View.VISIBLE else View.GONE
+        lockButton.setImageResource(if (rotationLocked) R.drawable.ic_lock else R.drawable.ic_lock_open)
         fullButton.setImageResource(if (full) R.drawable.ic_full_exit else R.drawable.ic_full)
         // Dikey ekranda süre yazısı sığsın diye düğmeler biraz daralır.
         val buttons = playSmall.parent as LinearLayout
@@ -2370,10 +2386,15 @@ class MainActivity : Activity() {
 
     private fun settings() {
         val names = arrayOf("M3U linki ekle", "Xtream girişi ekle", "M3U dosyası / video aç", "Açık / koyu tema",
-            "TMDb API anahtarı", "Listelerim", "Güncellemeyi denetle", "Yayın akışı (EPG) adresi")
+            "TMDb API anahtarı", "Listelerim", "Güncellemeyi denetle", "Yayın akışı (EPG) adresi") +
+            if (tv) emptyArray() else arrayOf("Arka planda çalma: " + if (backgroundPlay) "AÇIK" else "KAPALI")
         AlertDialog.Builder(this).setTitle("Ayarlar").setItems(names) { _, i ->
             when (i) { 0 -> addProfile(false); 1 -> addProfile(true); 2 -> pickFile(); 3 -> toggleTheme()
-                4 -> askTmdb(); 5 -> showProfiles(); 6 -> checkUpdate(true); else -> askEpg() }
+                4 -> askTmdb(); 5 -> showProfiles(); 6 -> checkUpdate(true); 7 -> askEpg()
+                else -> {
+                    prefs.edit().putBoolean("background", !backgroundPlay).apply()
+                    toast("Arka planda çalma " + if (backgroundPlay) "açıldı" else "kapatıldı")
+                } }
         }.show()
     }
 
@@ -3701,6 +3722,14 @@ class MainActivity : Activity() {
         goBack()
     }
 
+    // Kilitliyken ekran o anki yönünde kalır; telefon çevrilse de dönmez.
+    private fun toggleRotationLock() {
+        rotationLocked = !rotationLocked
+        if (rotationLocked) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED else fullscreen(true)
+        layoutControls()
+        showHint(if (rotationLocked) "Döndürme kilitlendi" else "Döndürme açıldı")
+    }
+
     private fun fullscreen(on: Boolean) {
         // Otomatik döndür kapalıyken ekran sabit kalır, açıkken telefonu izler.
         val auto = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
@@ -3712,6 +3741,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun setFull(on: Boolean) {
         full = on
+        if (!on) rotationLocked = false
         (view.parent as View).setBackgroundColor(if (on) 0xFF000000.toInt() else 0)
         window.setBackgroundDrawable(ColorDrawable(if (on) 0xFF000000.toInt() else bg))
         view.post { applyScale() }
@@ -3807,10 +3837,34 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         save(player.currentMediaItem, player.currentPosition)
-        player.pause()
+        val playing = player.playWhenReady && player.currentMediaItem != null &&
+            (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        if (tv || !backgroundPlay || !playing || isFinishing || !startBackground()) player.pause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopService(Intent(this, PlaybackService::class.java))
+    }
+
+    private val backgroundPlay get() = prefs.getBoolean("background", true)
+
+    // Bildirim gösteren servis, Android'in uygulamayı arka planda durdurmasını önler.
+    private fun startBackground(): Boolean {
+        PlaybackService.onStopRequest = {
+            save(player.currentMediaItem, player.currentPosition)
+            player.pause()
+        }
+        val title = queue.firstOrNull { it.url == player.currentMediaItem?.mediaId }?.name ?: "Oynatılıyor"
+        val intent = Intent(this, PlaybackService::class.java).putExtra("title", title)
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        }.isSuccess
     }
 
     override fun onDestroy() {
+        stopService(Intent(this, PlaybackService::class.java))
+        PlaybackService.onStopRequest = null
         controls.removeCallbacks(tick)
         view.removeCallbacks(barScan)
         player.release()
